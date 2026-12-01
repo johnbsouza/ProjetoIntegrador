@@ -1,470 +1,470 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
-import { collection, doc, getDocs, updateDoc } from 'firebase/firestore';
-import { useEffect, useState } from 'react';
-import { Alert, FlatList, Modal, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { useNavigation, useRouter } from 'expo-router';
+import { onAuthStateChanged } from 'firebase/auth';
+import { collection, doc, onSnapshot, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Image,
+  Modal,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
-export default function GerenciarUsuariosScreen() {
+const NIVEIS_ACESSO = ['cliente', 'profissional', 'recepcionista', 'admin'];
+
+function obterFotoUsuario(dados) {
+  return dados?.fotoPerfil || dados?.foto || dados?.avatar || dados?.photoURL || null;
+}
+
+export default function TelaGerenciarUsuariosAdmin() {
+  const navigation = useNavigation();
   const router = useRouter();
   const { tema, config } = useAcessibilidade();
-  const [usuarios, setUsuarios] = useState([]);
-  const [usuariosFiltrados, setUsuariosFiltrados] = useState([]);
-  const [busca, setBusca] = useState('');
-  const [modalVisivel, setModalVisivel] = useState(false);
-  const [usuarioSelecionado, setUsuarioSelecionado] = useState(null);
-  const [comissao, setComissao] = useState('50');
 
-  const buscarUsuarios = async () => {
-    try {
-      const querySnapshot = await getDocs(collection(db, 'usuarios'));
-      const lista = [];
-      querySnapshot.forEach((documento) => {
-        lista.push({ id: documento.id, ...documento.data() });
-      });
-      setUsuarios(lista);
-      setUsuariosFiltrados(lista);
-    } catch (error) {
-      console.error('Erro ao buscar utilizadores:', error);
-    }
-  };
+  const [usuarios, setUsuarios] = useState([]);
+  const [busca, setBusca] = useState('');
+  const [carregando, setCarregando] = useState(true);
+
+  const [usuarioEditando, setUsuarioEditando] = useState(null);
+  const [nivelSelecionado, setNivelSelecionado] = useState('cliente');
+  const [salvando, setSalvando] = useState(false);
 
   useEffect(() => {
-    buscarUsuarios();
+    let unsubSnapshot = null;
+
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      if (unsubSnapshot) {
+        unsubSnapshot();
+        unsubSnapshot = null;
+      }
+
+      if (!user) {
+        setUsuarios([]);
+        setCarregando(false);
+        return;
+      }
+
+      setCarregando(true);
+
+      unsubSnapshot = onSnapshot(
+        collection(db, 'usuarios'),
+        (snapshot) => {
+          const lista = snapshot.docs.map((item) => {
+            const dados = item.data();
+            return {
+              id: item.id,
+              ...dados,
+              nomeExibicao: dados.nome || dados.displayName || dados.email || 'Usuário',
+              emailExibicao: dados.email || '',
+              nivelExibicao: dados.nivelAcesso || dados.role || dados.tipo || 'cliente',
+              fotoExibicao: obterFotoUsuario(dados),
+            };
+          });
+          setUsuarios(lista);
+          setCarregando(false);
+        },
+        (erro) => {
+          if (erro.code !== 'permission-denied') {
+            console.error('Erro ao buscar usuários:', erro);
+          }
+          setCarregando(false);
+        }
+      );
+    });
+
+    return () => {
+      if (unsubSnapshot) unsubSnapshot();
+      unsubAuth();
+    };
   }, []);
 
-  useEffect(() => {
-    if (busca.trim() === '') {
-      setUsuariosFiltrados(usuarios);
-    } else {
-      const termo = busca.toLowerCase();
-      const filtrados = usuarios.filter((item) => {
-        const nomeMatch = item.nome && item.nome.toLowerCase().includes(termo);
-        const emailMatch = item.email && item.email.toLowerCase().includes(termo);
-        return nomeMatch || emailMatch;
-      });
-      setUsuariosFiltrados(filtrados);
+  function abrirMenuLateral() {
+    if (typeof navigation.openDrawer === 'function') {
+      navigation.openDrawer();
+    } else if (typeof navigation.dispatch === 'function') {
+      navigation.dispatch({ type: 'OPEN_DRAWER' });
     }
-  }, [busca, usuarios]);
-
-  function abrirModal(usuario) {
-    if (usuario.id === auth.currentUser?.uid) {
-      Alert.alert('Restrição de Segurança', 'Por motivos de segurança, você não pode alterar o seu próprio nível de acesso.');
-      return;
-    }
-    setUsuarioSelecionado(usuario);
-    setComissao(String(usuario.comissaoPorcentagem || '50'));
-    setModalVisivel(true);
   }
 
-  function confirmarAlteracaoAcesso(novoNivel) {
-    if (!usuarioSelecionado) return;
-
-    Alert.alert(
-      'Confirmar Alteração',
-      `Deseja alterar o acesso de '${usuarioSelecionado.nome || usuarioSelecionado.email}' para '${novoNivel}'?`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Sim, Alterar',
-          onPress: () => executarAlteracaoAcesso(novoNivel),
-        },
-      ]
-    );
+  function abrirModalAcesso(usuario) {
+    setUsuarioEditando(usuario);
+    setNivelSelecionado(String(usuario.nivelExibicao || 'cliente').toLowerCase());
   }
 
-  async function executarAlteracaoAcesso(novoNivel) {
+  async function salvarNivelAcesso() {
+    if (!usuarioEditando) return;
+    setSalvando(true);
     try {
-      const docRef = doc(db, 'usuarios', usuarioSelecionado.id);
-      const dadosAtualizados = {
-        nivelAcesso: novoNivel,
-        comissaoPorcentagem: novoNivel === 'profissional' ? Number(comissao) : 0,
-      };
-
-      await updateDoc(docRef, dadosAtualizados);
-
-      Alert.alert('Sucesso', `Acesso alterado para '${novoNivel}' com sucesso!`);
-      setModalVisivel(false);
-      setUsuarioSelecionado(null);
-      buscarUsuarios();
+      await updateDoc(doc(db, 'usuarios', usuarioEditando.id), {
+        nivelAcesso: nivelSelecionado,
+        atualizadoEm: serverTimestamp(),
+      });
+      setUsuarioEditando(null);
     } catch (error) {
-      Alert.alert('Erro', 'Não foi possível alterar o nível de acesso.');
+      console.error('Erro ao atualizar nível de acesso:', error);
+      Alert.alert('Erro', 'Não foi possível atualizar o perfil de acesso.');
+    } finally {
+      setSalvando(false);
     }
   }
+
+  const usuariosFiltrados = useMemo(() => {
+    const termo = busca.trim().toLowerCase();
+    if (!termo) return usuarios;
+
+    return usuarios.filter((u) => {
+      return (
+        String(u.nomeExibicao || '').toLowerCase().includes(termo) ||
+        String(u.emailExibicao || '').toLowerCase().includes(termo) ||
+        String(u.nivelExibicao || '').toLowerCase().includes(termo)
+      );
+    });
+  }, [usuarios, busca]);
+
+  const bordaPadrao = config.altoContraste ? tema.accentBorder : tema.borderSubtle;
 
   return (
-    <LinearGradient
-      colors={config.altoContraste ? [tema.bgPrimary, tema.bgPrimary] : ['#1E201E', '#434643', '#1A1C1A']}
-      style={{ flex: 1 }}
-    >
-      <SafeAreaView style={styles.container}>
-        <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+    <SafeAreaView style={[styles.tela, { backgroundColor: tema.bgPrimary }]}>
+      <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
 
-        <View style={styles.header}>
-          <TouchableOpacity
-            hitSlop={tema.hitSlopPadrao}
-            accessibilityRole="button"
-            accessibilityLabel="Voltar para a tela anterior"
-            style={[
-              styles.backButton,
-              {
-                minWidth: tema.minTouchHeight,
-                minHeight: tema.minTouchHeight,
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-            onPress={() => router.back()}
-          >
-            <Ionicons name="arrow-back" size={20} color={tema.accent} />
-          </TouchableOpacity>
-          <Text
-            accessibilityRole="header"
-            style={[
-              styles.tituloTopo,
-              { color: tema.accent, fontSize: tema.fontSize(20) },
-            ]}
-          >
-            Controle de Acessos
-          </Text>
-        </View>
-
-        <View
+      <View style={styles.header}>
+        <TouchableOpacity
+          hitSlop={tema.hitSlopPadrao}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir menu lateral"
           style={[
-            styles.buscaContainer,
+            styles.menuButton,
             {
-              backgroundColor: tema.bgElevated,
-              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+              minWidth: tema.minTouchHeight,
               minHeight: tema.minTouchHeight,
             },
           ]}
+          onPress={abrirMenuLateral}
         >
-          <Ionicons name="search" size={18} color={tema.textMuted} style={{ marginRight: 10 }} accessible={false} />
-          <TextInput
-            accessibilityLabel="Pesquisar utilizador por nome ou e-mail"
-            style={[
-              styles.buscaInput,
-              { color: tema.textPrimary, fontSize: tema.fontSize(15) },
-            ]}
-            placeholder="Pesquisar por nome ou e-mail..."
-            placeholderTextColor={tema.textMuted}
-            value={busca}
-            onChangeText={setBusca}
-            autoCapitalize="none"
-          />
-          {busca.length > 0 && (
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Limpar pesquisa"
-              onPress={() => setBusca('')}
-            >
-              <Ionicons name="close-circle" size={18} color={tema.textMuted} />
-            </TouchableOpacity>
-          )}
-        </View>
+          <Ionicons name="menu" size={24} color={tema.accent} accessible={false} />
+        </TouchableOpacity>
+        <Text
+          accessibilityRole="header"
+          style={[styles.tituloTopo, { color: tema.textPrimary, fontSize: tema.fontSize(20) }]}
+        >
+          Controle de Acessos
+        </Text>
+      </View>
 
+      <View
+        style={[
+          styles.buscaBox,
+          {
+            backgroundColor: tema.bgSurface,
+            borderColor: bordaPadrao,
+            minHeight: Math.max(48, tema.minTouchHeight),
+          },
+        ]}
+      >
+        <Ionicons name="search-outline" size={19} color={tema.textMuted} accessible={false} />
+        <TextInput
+          style={[
+            styles.buscaInput,
+            { color: tema.textPrimary, fontSize: tema.fontSize(14) },
+          ]}
+          placeholder="Pesquisar por nome ou e-mail..."
+          placeholderTextColor={tema.textMuted}
+          value={busca}
+          onChangeText={setBusca}
+        />
+        {Boolean(busca) && (
+          <TouchableOpacity
+            hitSlop={tema.hitSlopPadrao}
+            accessibilityRole="button"
+            onPress={() => setBusca('')}
+          >
+            <Ionicons name="close-circle" size={18} color={tema.textMuted} accessible={false} />
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {carregando ? (
+        <ActivityIndicator color={tema.accent} style={{ marginTop: 40 }} />
+      ) : (
         <FlatList
           data={usuariosFiltrados}
           keyExtractor={(item) => item.id}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={[
             styles.lista,
-            { paddingBottom: 88 + tema.espacoExtra, gap: 12 + tema.espacoExtra },
+            { paddingBottom: 92 + tema.espacoExtra, gap: 12 + tema.espacoExtra },
           ]}
           ListEmptyComponent={
-            <Text
-              style={[
-                styles.vazioTexto,
-                { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-              ]}
-            >
-              Nenhum utilizador encontrado.
+            <Text style={[styles.vazioTexto, { color: tema.textSecondary, fontSize: tema.fontSize(14) }]}>
+              Nenhum usuário encontrado.
             </Text>
           }
           renderItem={({ item }) => {
-            const nomeItem = item.nome || 'Sem Nome';
-            const perfilAtual = item.nivelAcesso || 'cliente';
+            const inicial = (item.nomeExibicao || 'U').charAt(0).toUpperCase();
+
             return (
-              <View
-                style={[
-                  styles.card,
-                  {
-                    backgroundColor: tema.bgSurface,
-                    borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  },
-                ]}
-              >
+              <View style={[styles.card, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
                 <View
                   style={[
-                    styles.avatarBox,
-                    { backgroundColor: tema.bgElevated },
+                    styles.avatarCirculo,
+                    {
+                      backgroundColor: tema.bgElevated,
+                      borderColor: item.fotoExibicao ? tema.accent : bordaPadrao,
+                    },
                   ]}
-                  accessible={false}
                 >
-                  <Text
-                    style={[
-                      styles.avatarText,
-                      { color: tema.accent, fontSize: tema.fontSize(18) },
-                    ]}
-                  >
-                    {item.nome ? item.nome[0].toUpperCase() : 'U'}
-                  </Text>
+                  {item.fotoExibicao ? (
+                    <Image
+                      source={{ uri: item.fotoExibicao }}
+                      accessibilityLabel={`Foto de ${item.nomeExibicao}`}
+                      style={styles.avatarImagem}
+                    />
+                  ) : (
+                    <Text style={[styles.avatarInicial, { color: tema.accent, fontSize: tema.fontSize(17) }]}>
+                      {inicial}
+                    </Text>
+                  )}
                 </View>
-                <View style={{ flex: 1, marginRight: 8 }}>
+
+                <View style={styles.infoColuna}>
                   <Text
-                    style={[
-                      styles.cardTitulo,
-                      { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                    ]}
+                    numberOfLines={1}
+                    style={[styles.nomeTxt, { color: tema.textPrimary, fontSize: tema.fontSize(16) }]}
                   >
-                    {nomeItem}
+                    {item.nomeExibicao}
                   </Text>
-                  <Text
-                    style={[
-                      styles.cardSub,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                    ]}
-                  >
-                    {item.email}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.cardPerfil,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                    ]}
-                  >
+                  {Boolean(item.emailExibicao) && (
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.emailTxt, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}
+                    >
+                      {item.emailExibicao}
+                    </Text>
+                  )}
+                  <Text style={[styles.perfilTxt, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
                     Perfil:{' '}
-                    <Text style={{ color: tema.accent, fontWeight: 'bold' }}>
-                      {perfilAtual}
+                    <Text style={{ color: tema.accent, fontWeight: '700' }}>
+                      {item.nivelExibicao}
                     </Text>
                   </Text>
                 </View>
+
                 <TouchableOpacity
                   hitSlop={tema.hitSlopPadrao}
                   accessibilityRole="button"
-                  accessibilityLabel={`Alterar nível de acesso de ${nomeItem}, perfil atual ${perfilAtual}`}
+                  accessibilityLabel={`Editar acesso de ${item.nomeExibicao}`}
                   style={[
-                    styles.botaoEditar,
+                    styles.editarBtn,
                     {
                       backgroundColor: tema.bgElevated,
-                      borderColor: config.altoContraste ? tema.accentBorder : 'transparent',
-                      borderWidth: config.altoContraste ? 1 : 0,
-                      minWidth: tema.minTouchHeight,
-                      minHeight: tema.minTouchHeight,
-                      alignItems: 'center',
-                      justifyContent: 'center',
+                      borderColor: bordaPadrao,
+                      minWidth: Math.max(44, tema.minTouchHeight),
+                      minHeight: Math.max(44, tema.minTouchHeight),
                     },
                   ]}
-                  onPress={() => abrirModal(item)}
+                  onPress={() => abrirModalAcesso(item)}
                 >
-                  <Ionicons name="create-outline" size={20} color={tema.accent} />
+                  <Ionicons name="create-outline" size={20} color={tema.accent} accessible={false} />
                 </TouchableOpacity>
               </View>
             );
           }}
         />
+      )}
 
-        <Modal
-          visible={modalVisivel}
-          animationType="slide"
-          transparent
-          accessibilityViewIsModal
-          onRequestClose={() => setModalVisivel(false)}
-        >
-          <View style={styles.modalFundo}>
-            <View
-              style={[
-                styles.modalCard,
-                {
-                  backgroundColor: tema.bgSurface,
-                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                },
-              ]}
-            >
-              <Text
-                accessibilityRole="header"
-                style={[
-                  styles.modalTitulo,
-                  { color: tema.accent, fontSize: tema.fontSize(20) },
-                ]}
-              >
-                Alterar Permissão
+      <Modal
+        visible={Boolean(usuarioEditando)}
+        animationType="fade"
+        transparent
+        accessibilityViewIsModal
+        onRequestClose={() => setUsuarioEditando(null)}
+      >
+        <View style={styles.modalFundo}>
+          <View style={[styles.modalCard, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+            <Text style={[styles.modalTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(18) }]}>
+              Perfil de Acesso
+            </Text>
+            {usuarioEditando && (
+              <Text style={[styles.modalSub, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+                {usuarioEditando.nomeExibicao}
               </Text>
-              <Text
-                style={[
-                  styles.modalSub,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                ]}
-              >
-                {usuarioSelecionado?.nome || usuarioSelecionado?.email}
-              </Text>
+            )}
 
-              {[
-                { key: 'cliente', label: 'Cliente' },
-                { key: 'profissional', label: 'Profissional' },
-                { key: 'admin', label: 'Administrador' },
-              ].map((opcao) => {
-                const selecionada = usuarioSelecionado?.nivelAcesso === opcao.key;
+            <View style={styles.opcoesLista}>
+              {NIVEIS_ACESSO.map((nivel) => {
+                const selecionado = nivelSelecionado === nivel;
                 return (
                   <TouchableOpacity
-                    key={opcao.key}
+                    key={nivel}
                     hitSlop={tema.hitSlopPadrao}
                     accessibilityRole="button"
-                    accessibilityLabel={`Definir acesso como ${opcao.label}`}
-                    accessibilityState={{ selected: selecionada }}
+                    accessibilityState={{ selected: selecionado }}
                     style={[
-                      styles.opcaoBtn,
+                      styles.nivelBtn,
                       {
-                        minHeight: tema.minTouchHeight,
-                        justifyContent: 'center',
-                        backgroundColor: selecionada ? tema.accent : tema.bgElevated,
-                        borderColor: selecionada ? tema.accent : tema.borderSubtle,
-                        marginBottom: 10 + tema.espacoExtra,
+                        backgroundColor: selecionado ? tema.bgElevated : tema.bgPrimary,
+                        borderColor: selecionado ? tema.accent : bordaPadrao,
+                        minHeight: Math.max(44, tema.minTouchHeight),
                       },
                     ]}
-                    onPress={() => confirmarAlteracaoAcesso(opcao.key)}
+                    onPress={() => setNivelSelecionado(nivel)}
                   >
                     <Text
-                      style={[
-                        styles.opcaoTxt,
-                        {
-                          fontSize: tema.fontSize(15),
-                          color: selecionada ? tema.textOnAccent : tema.textPrimary,
-                        },
-                      ]}
+                      style={{
+                        color: selecionado ? tema.accent : tema.textPrimary,
+                        fontWeight: '700',
+                        fontSize: tema.fontSize(14),
+                      }}
                     >
-                      {opcao.label}
+                      {nivel}
                     </Text>
+                    {selecionado && (
+                      <Ionicons name="checkmark-circle" size={18} color={tema.accent} accessible={false} />
+                    )}
                   </TouchableOpacity>
                 );
               })}
+            </View>
 
-              {usuarioSelecionado?.nivelAcesso === 'profissional' && (
-                <TextInput
-                  accessibilityLabel="Percentual de comissão"
-                  style={[
-                    styles.inputComissao,
-                    {
-                      backgroundColor: tema.bgElevated,
-                      color: tema.textPrimary,
-                      fontSize: tema.fontSize(15),
-                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                      minHeight: tema.minTouchHeight,
-                    },
-                  ]}
-                  placeholder="% Comissão"
-                  placeholderTextColor={tema.textMuted}
-                  keyboardType="numeric"
-                  maxLength={3}
-                  value={comissao}
-                  onChangeText={setComissao}
-                />
-              )}
+            <View style={styles.modalAcoesRow}>
+              <TouchableOpacity
+                hitSlop={tema.hitSlopPadrao}
+                accessibilityRole="button"
+                style={[
+                  styles.btnCancelar,
+                  { backgroundColor: tema.bgElevated, minHeight: Math.max(44, tema.minTouchHeight) },
+                ]}
+                onPress={() => setUsuarioEditando(null)}
+                disabled={salvando}
+              >
+                <Text style={{ color: tema.textPrimary, fontWeight: '700', fontSize: tema.fontSize(14) }}>
+                  Cancelar
+                </Text>
+              </TouchableOpacity>
 
               <TouchableOpacity
                 hitSlop={tema.hitSlopPadrao}
                 accessibilityRole="button"
-                accessibilityLabel="Cancelar alteração de permissão"
                 style={[
-                  styles.botaoFechar,
-                  {
-                    backgroundColor: tema.bgElevated,
-                    borderColor: config.altoContraste ? tema.borderSubtle : 'transparent',
-                    borderWidth: config.altoContraste ? 1 : 0,
-                    minHeight: tema.minTouchHeight,
-                    justifyContent: 'center',
-                  },
+                  styles.btnSalvar,
+                  { backgroundColor: tema.accent, minHeight: Math.max(44, tema.minTouchHeight) },
                 ]}
-                onPress={() => setModalVisivel(false)}
+                onPress={salvarNivelAcesso}
+                disabled={salvando}
               >
-                <Text
-                  style={[
-                    styles.textoFechar,
-                    { color: tema.textPrimary, fontSize: tema.fontSize(14) },
-                  ]}
-                >
-                  Cancelar
-                </Text>
+                {salvando ? (
+                  <ActivityIndicator size="small" color={tema.textOnAccent} />
+                ) : (
+                  <Text style={{ color: tema.textOnAccent, fontWeight: '700', fontSize: tema.fontSize(14) }}>
+                    Salvar
+                  </Text>
+                )}
               </TouchableOpacity>
             </View>
           </View>
-        </Modal>
-      </SafeAreaView>
-    </LinearGradient>
+        </View>
+      </Modal>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, paddingHorizontal: 20 },
-  header: { flexDirection: 'row', alignItems: 'center', marginVertical: 15 },
-  backButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 1,
-  },
-  tituloTopo: { fontWeight: 'bold', marginLeft: 15, letterSpacing: 0.5 },
-  buscaContainer: {
+  tela: { flex: 1, paddingHorizontal: 18 },
+  header: { flexDirection: 'row', alignItems: 'center', marginTop: 12, marginBottom: 12 },
+  menuButton: { justifyContent: 'center', alignItems: 'center', backgroundColor: 'transparent' },
+  tituloTopo: { fontWeight: 'bold', letterSpacing: 0.3, marginLeft: 10 },
+  buscaBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    marginBottom: 15,
+    gap: 10,
+    borderRadius: 16,
     borderWidth: 1,
+    paddingHorizontal: 14,
+    marginBottom: 14,
   },
-  buscaInput: { flex: 1 },
+  buscaInput: { flex: 1, paddingVertical: 11 },
   lista: {},
-  vazioTexto: { textAlign: 'center', marginTop: 40 },
+  vazioTexto: { textAlign: 'center', marginTop: 36 },
   card: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 16,
+    padding: 14,
     borderRadius: 18,
     borderWidth: 1,
+    gap: 12,
   },
-  avatarBox: {
-    width: 45,
-    height: 45,
-    borderRadius: 22.5,
-    justifyContent: 'center',
+  avatarCirculo: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    borderWidth: 1.5,
+    overflow: 'hidden',
     alignItems: 'center',
-    marginRight: 15,
+    justifyContent: 'center',
   },
-  avatarText: { fontWeight: 'bold' },
-  cardTitulo: { fontWeight: 'bold' },
-  cardSub: { marginTop: 2 },
-  cardPerfil: { marginTop: 4 },
-  botaoEditar: { padding: 10, borderRadius: 12 },
-  modalFundo: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.7)', justifyContent: 'center', padding: 20 },
+  avatarImagem: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+  },
+  avatarInicial: { fontWeight: 'bold' },
+  infoColuna: { flex: 1, gap: 2 },
+  nomeTxt: { fontWeight: 'bold' },
+  emailTxt: {},
+  perfilTxt: { marginTop: 2 },
+  editarBtn: {
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modalFundo: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    justifyContent: 'center',
+    padding: 20,
+  },
   modalCard: {
-    padding: 22,
-    borderRadius: 22,
+    padding: 20,
+    borderRadius: 20,
     borderWidth: 1,
   },
   modalTitulo: { fontWeight: 'bold', textAlign: 'center' },
-  modalSub: { textAlign: 'center', marginBottom: 20 },
-  opcaoBtn: {
-    paddingVertical: 14,
+  modalSub: { textAlign: 'center', marginTop: 4, marginBottom: 14 },
+  opcoesLista: { gap: 8 },
+  nivelBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  modalAcoesRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 16,
+  },
+  btnCancelar: {
+    flex: 1,
     borderRadius: 12,
     alignItems: 'center',
-    borderWidth: 1,
+    justifyContent: 'center',
   },
-  opcaoTxt: { fontWeight: 'bold' },
-  inputComissao: {
+  btnSalvar: {
+    flex: 1,
     borderRadius: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderWidth: 1,
-    marginTop: 5,
-    marginBottom: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  botaoFechar: { paddingVertical: 12, borderRadius: 12, alignItems: 'center', marginTop: 10 },
-  textoFechar: { fontWeight: 'bold' },
 });

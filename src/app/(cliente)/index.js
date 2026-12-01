@@ -1,6 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import { useNavigation, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
 import {
   collection,
   doc,
@@ -12,16 +11,23 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Linking,
   ScrollView,
-  StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
+
+const ENDERECO_ESMALTARIA = 'Lirium Esmalteria';
+const MAPS_URL_ESMALTARIA = 'https://maps.app.goo.gl/oUKHf3SbjsPnxF1GA';
+const WHATSAPP_NUMERO_E164 = '5511999999999';
+const MENSAGEM_WHATSAPP = 'Olá! Gostaria de falar com a Lirium Esmalteria.';
+const COR_WHATSAPP_BG = '#25D366';
+const COR_WHATSAPP_TEXTO = '#0B141A';
 
 function formatarMoeda(valor) {
   return `R$ ${(Number(valor) || 0).toFixed(2).replace('.', ',')}`;
@@ -52,7 +58,6 @@ function obterNomeFallback(usuario) {
 
 export default function PainelCliente() {
   const router = useRouter();
-  const navigation = useNavigation();
   const { tema, config } = useAcessibilidade();
   const usuarioAtual = auth.currentUser;
 
@@ -234,17 +239,6 @@ export default function PainelCliente() {
     return ordenados[0] || null;
   }, [agendamentos]);
 
-  function abrirMenuLateral() {
-    if (typeof navigation?.openDrawer === 'function') {
-      navigation.openDrawer();
-      return;
-    }
-    const parent = navigation?.getParent?.();
-    if (typeof parent?.openDrawer === 'function') {
-      parent.openDrawer();
-    }
-  }
-
   function abrirPacoteParaAgendar(pacote) {
     router.push({
       pathname: '/(cliente)/agendar',
@@ -257,555 +251,634 @@ export default function PainelCliente() {
     });
   }
 
-  return (
-    <LinearGradient
-      colors={
-        config.altoContraste
-          ? [tema.bgPrimary, tema.bgPrimary]
-          : ['#1E201E', '#434643', '#1A1C1A']
-      }
-      style={{ flex: 1 }}
-    >
-      <SafeAreaView style={styles.tela}>
-        <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+  async function abrirMapaEndereco() {
+    try {
+      await Linking.openURL(MAPS_URL_ESMALTARIA);
+    } catch {
+      Alert.alert('Endereço', MAPS_URL_ESMALTARIA);
+    }
+  }
 
-        <View style={styles.header}>
-          <TouchableOpacity
-            hitSlop={tema.hitSlopPadrao}
-            accessibilityRole="button"
-            accessibilityLabel="Abrir menu lateral"
-            onPress={abrirMenuLateral}
+  async function abrirWhatsApp() {
+    const urlZap = `https://wa.me/${WHATSAPP_NUMERO_E164}?text=${encodeURIComponent(
+      MENSAGEM_WHATSAPP
+    )}`;
+    try {
+      await Linking.openURL(urlZap);
+    } catch {
+      Alert.alert('WhatsApp', 'Não foi possível abrir o WhatsApp neste dispositivo.');
+    }
+  }
+
+  return (
+    <View style={[styles.tela, { backgroundColor: tema.bgPrimary }]}>
+      <ScrollView
+        contentContainerStyle={[
+          styles.scrollContainer,
+          { paddingBottom: 96 + tema.espacoExtra, gap: 16 + tema.espacoExtra },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View
+          style={[
+            styles.boasVindasBox,
+            {
+              backgroundColor: tema.bgSurface,
+              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+            },
+          ]}
+        >
+          <Text
+            accessibilityRole="header"
+            numberOfLines={1}
             style={[
-              styles.menuButton,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                minWidth: tema.minTouchHeight,
-                minHeight: tema.minTouchHeight,
-              },
+              styles.saudacao,
+              { color: tema.accent, fontSize: tema.fontSize(18) },
             ]}
           >
-            <Ionicons name="menu" size={22} color={tema.accent} accessible={false} />
-          </TouchableOpacity>
-
-          <View style={{ flex: 1 }}>
+            Olá, {nomeCliente}!
+          </Text>
+          {!config.modoCalmo && (
             <Text
-              accessibilityRole="header"
-              numberOfLines={1}
               style={[
-                styles.saudacao,
-                { color: tema.accent, fontSize: tema.fontSize(19) },
+                styles.subtitulo,
+                { color: tema.textSecondary, fontSize: tema.fontSize(12) },
               ]}
             >
-              Olá, {nomeCliente}!
+              Lirium Esmalteria & Spa
             </Text>
-            {!config.modoCalmo && (
-              <Text
-                style={[
-                  styles.subtitulo,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                ]}
-              >
-                Lirium Esmalteria
-              </Text>
-            )}
-          </View>
+          )}
         </View>
 
-        <ScrollView
-          contentContainerStyle={[
-            styles.scrollContainer,
-            { paddingBottom: 96 + tema.espacoExtra, gap: 16 + tema.espacoExtra },
+        <TouchableOpacity
+          hitSlop={tema.hitSlopPadrao}
+          accessibilityRole="button"
+          accessibilityLabel="Explorar Serviços e realizar agendamento"
+          onPress={() => router.push('/(cliente)/explorar')}
+          style={[
+            styles.atalhoPrincipal,
+            {
+              backgroundColor: tema.accent,
+              minHeight: tema.minTouchHeight,
+            },
           ]}
-          showsVerticalScrollIndicator={false}
         >
-          <TouchableOpacity
-            hitSlop={tema.hitSlopPadrao}
-            accessibilityRole="button"
-            accessibilityLabel="Explorar Serviços e realizar agendamento"
-            onPress={() => router.push('/(cliente)/explorar')}
-            style={[
-              styles.atalhoPrincipal,
-              {
-                backgroundColor: tema.accent,
-                minHeight: tema.minTouchHeight,
-              },
-            ]}
-          >
-            <View style={styles.atalhoEsquerda}>
-              <Ionicons name="sparkles-outline" size={22} color={tema.textOnAccent} accessible={false} />
-              <View>
-                <Text
-                  style={[
-                    styles.atalhoPrincipalTitulo,
-                    { color: tema.textOnAccent, fontSize: tema.fontSize(15) },
-                  ]}
-                >
-                  Explorar Serviços
-                </Text>
-                {!config.modoCalmo && (
-                  <Text
-                    style={[
-                      styles.atalhoPrincipalSub,
-                      { color: tema.textOnAccent, fontSize: tema.fontSize(12) },
-                    ]}
-                  >
-                    Escolha seus serviços e agende seu horário
-                  </Text>
-                )}
-              </View>
-            </View>
-            <Ionicons name="chevron-forward" size={22} color={tema.textOnAccent} accessible={false} />
-          </TouchableOpacity>
-
-          <View
-            accessible
-            accessibilityLabel={
-              proximoAgendamento
-                ? `Próximo agendamento: ${
-                    proximoAgendamento.servicoNome || proximoAgendamento.nomeServico || 'Serviço'
-                  } em ${
-                    proximoAgendamento.dataFormatada ||
-                    proximoAgendamento.data ||
-                    proximoAgendamento.dataAgendamento ||
-                    ''
-                  } às ${proximoAgendamento.horario || '--:--'} com ${
-                    proximoAgendamento.profissionalNome ||
-                    proximoAgendamento.nomeProfissional ||
-                    'Profissional'
-                  }`
-                : 'Próximo agendamento: nenhum horário marcado'
-            }
-            style={[
-              styles.cardInfo,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <View style={styles.cardTopoRow}>
+          <View style={styles.atalhoEsquerda}>
+            <Ionicons name="sparkles-outline" size={22} color={tema.textOnAccent} accessible={false} />
+            <View style={{ flex: 1 }}>
               <Text
-                accessibilityRole="header"
                 style={[
-                  styles.secaoTitulo,
-                  { color: tema.accent, fontSize: tema.fontSize(14) },
+                  styles.atalhoPrincipalTitulo,
+                  { color: tema.textOnAccent, fontSize: tema.fontSize(15) },
                 ]}
               >
-                Próximo Agendamento
+                Explorar Serviços
               </Text>
-              <TouchableOpacity
-                hitSlop={tema.hitSlopPadrao}
-                accessibilityRole="button"
-                accessibilityLabel="Ver todos os meus agendamentos"
-                onPress={() => router.push('/(cliente)/agenda')}
-                style={{ minHeight: tema.minTouchHeight, justifyContent: 'center' }}
-              >
+              {!config.modoCalmo && (
                 <Text
                   style={[
-                    styles.linkAcao,
-                    { color: tema.accent, fontSize: tema.fontSize(12) },
+                    styles.atalhoPrincipalSub,
+                    { color: tema.textOnAccent, fontSize: tema.fontSize(12) },
                   ]}
                 >
-                  Ver agenda
+                  Escolha seus serviços e agende seu horário
                 </Text>
-              </TouchableOpacity>
+              )}
             </View>
+          </View>
+          <Ionicons name="chevron-forward" size={22} color={tema.textOnAccent} accessible={false} />
+        </TouchableOpacity>
 
-            {carregando ? (
-              <ActivityIndicator color={tema.accent} style={{ marginVertical: 10 }} />
-            ) : proximoAgendamento ? (
-              <View style={{ gap: 4 }}>
-                <Text
-                  style={[
-                    styles.destaqueTexto,
-                    { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                  ]}
-                >
-                  {proximoAgendamento.servicoNome ||
-                    proximoAgendamento.nomeServico ||
-                    'Serviço agendado'}
-                </Text>
-                <Text
-                  style={[
-                    styles.detalheTexto,
-                    { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                  ]}
-                >
-                  {(proximoAgendamento.dataFormatada ||
-                    proximoAgendamento.data ||
-                    proximoAgendamento.dataAgendamento ||
-                    'Data a confirmar')}{' '}
-                  às {proximoAgendamento.horario || '--:--'}
-                </Text>
-                <Text
-                  style={[
-                    styles.detalheTexto,
-                    { color: tema.textMuted, fontSize: tema.fontSize(12) },
-                  ]}
-                >
-                  Profissional:{' '}
-                  {proximoAgendamento.profissionalNome ||
-                    proximoAgendamento.nomeProfissional ||
-                    'A definir'}
-                </Text>
-              </View>
-            ) : (
-              <View style={{ gap: 8 }}>
-                <Text
-                  style={[
-                    styles.detalheTexto,
-                    { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                  ]}
-                >
-                  Você não possui agendamento futuro marcado.
-                </Text>
-                <TouchableOpacity
-                  hitSlop={tema.hitSlopPadrao}
-                  accessibilityRole="button"
-                  accessibilityLabel="Agendar um serviço agora"
-                  onPress={() => router.push('/(cliente)/explorar')}
-                  style={[
-                    styles.btnSecundario,
-                    {
-                      backgroundColor: tema.bgElevated,
-                      borderColor: tema.accentBorder,
-                      minHeight: tema.minTouchHeight,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.btnSecundarioTexto,
-                      { color: tema.accent, fontSize: tema.fontSize(13) },
-                    ]}
-                  >
-                    Agendar agora
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            )}
+        <View
+          accessible
+          accessibilityLabel={
+            proximoAgendamento
+              ? `Próximo agendamento: ${
+                  proximoAgendamento.servicoNome || proximoAgendamento.nomeServico || 'Serviço'
+                } em ${
+                  proximoAgendamento.dataFormatada ||
+                  proximoAgendamento.data ||
+                  proximoAgendamento.dataAgendamento ||
+                  ''
+                } às ${proximoAgendamento.horario || '--:--'} com ${
+                  proximoAgendamento.profissionalNome ||
+                  proximoAgendamento.nomeProfissional ||
+                  'Profissional'
+                }`
+              : 'Próximo agendamento: nenhum horário marcado'
+          }
+          style={[
+            styles.cardInfo,
+            {
+              backgroundColor: tema.bgSurface,
+              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+            },
+          ]}
+        >
+          <View style={styles.cardTopoRow}>
+            <Text
+              accessibilityRole="header"
+              style={[
+                styles.secaoTitulo,
+                { color: tema.accent, fontSize: tema.fontSize(14) },
+              ]}
+            >
+              Próximo Agendamento
+            </Text>
+            <TouchableOpacity
+              hitSlop={tema.hitSlopPadrao}
+              accessibilityRole="button"
+              accessibilityLabel="Ver todos os meus agendamentos"
+              onPress={() => router.push('/(cliente)/agenda')}
+              style={{ minHeight: tema.minTouchHeight, justifyContent: 'center' }}
+            >
+              <Text
+                style={[
+                  styles.linkAcao,
+                  { color: tema.accent, fontSize: tema.fontSize(12) },
+                ]}
+              >
+                Ver agenda
+              </Text>
+            </TouchableOpacity>
           </View>
 
-          <View
-            accessible
-            accessibilityLabel={
-              profissionalFavorito
-                ? `Profissional favorito: ${profissionalFavorito.nome}, com ${profissionalFavorito.total} atendimento(s)`
-                : 'Profissional favorito: ainda sem atendimentos registrados'
-            }
-            style={[
-              styles.cardInfo,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <View style={styles.cardTopoRow}>
+          {carregando ? (
+            <ActivityIndicator color={tema.accent} style={{ marginVertical: 10 }} />
+          ) : proximoAgendamento ? (
+            <View style={{ gap: 4 }}>
               <Text
-                accessibilityRole="header"
                 style={[
-                  styles.secaoTitulo,
-                  { color: tema.accent, fontSize: tema.fontSize(14) },
+                  styles.destaqueTexto,
+                  { color: tema.textPrimary, fontSize: tema.fontSize(16) },
                 ]}
               >
-                Profissional Favorito
+                {proximoAgendamento.servicoNome ||
+                  proximoAgendamento.nomeServico ||
+                  'Serviço agendado'}
               </Text>
-              <Ionicons name="heart" size={18} color={tema.accent} accessible={false} />
-            </View>
-
-            {profissionalFavorito ? (
-              <View style={styles.favoritoRow}>
-                <View style={[styles.iconeCirculo, { backgroundColor: tema.bgElevated }]}>
-                  <Ionicons name="person-outline" size={20} color={tema.accent} accessible={false} />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text
-                    style={[
-                      styles.destaqueTexto,
-                      { color: tema.textPrimary, fontSize: tema.fontSize(15) },
-                    ]}
-                  >
-                    {profissionalFavorito.nome}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.detalheTexto,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                    ]}
-                  >
-                    {profissionalFavorito.total}{' '}
-                    {profissionalFavorito.total === 1 ? 'atendimento' : 'atendimentos'} com você
-                  </Text>
-                </View>
-              </View>
-            ) : (
               <Text
                 style={[
                   styles.detalheTexto,
                   { color: tema.textSecondary, fontSize: tema.fontSize(13) },
                 ]}
               >
-                Seu profissional favorito aparecerá aqui após seus atendimentos.
+                {(proximoAgendamento.dataFormatada ||
+                  proximoAgendamento.data ||
+                  proximoAgendamento.dataAgendamento ||
+                  'Data a confirmar')}{' '}
+                às {proximoAgendamento.horario || '--:--'}
               </Text>
-            )}
-          </View>
-
-          <View
-            style={[
-              styles.cardInfo,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <View style={styles.cardTopoRow}>
               <Text
-                accessibilityRole="header"
                 style={[
-                  styles.secaoTitulo,
-                  { color: tema.accent, fontSize: tema.fontSize(14) },
+                  styles.detalheTexto,
+                  { color: tema.textSecondary, fontSize: tema.fontSize(12) },
                 ]}
               >
-                Notificações de Promoções
+                Profissional:{' '}
+                {proximoAgendamento.profissionalNome ||
+                  proximoAgendamento.nomeProfissional ||
+                  'A definir'}
+              </Text>
+            </View>
+          ) : (
+            <View style={{ gap: 8 }}>
+              <Text
+                style={[
+                  styles.detalheTexto,
+                  { color: tema.textSecondary, fontSize: tema.fontSize(13) },
+                ]}
+              >
+                Você não possui agendamento futuro marcado.
               </Text>
               <TouchableOpacity
                 hitSlop={tema.hitSlopPadrao}
                 accessibilityRole="button"
-                accessibilityLabel="Ver todas as notificações"
-                onPress={() => router.push('/(cliente)/notificacoes')}
-                style={{ minHeight: tema.minTouchHeight, justifyContent: 'center' }}
+                accessibilityLabel="Agendar um serviço agora"
+                onPress={() => router.push('/(cliente)/explorar')}
+                style={[
+                  styles.btnSecundario,
+                  {
+                    backgroundColor: tema.bgElevated,
+                    borderColor: tema.accentBorder,
+                    minHeight: tema.minTouchHeight,
+                  },
+                ]}
               >
                 <Text
                   style={[
-                    styles.linkAcao,
-                    { color: tema.accent, fontSize: tema.fontSize(12) },
+                    styles.btnSecundarioTexto,
+                    { color: tema.accent, fontSize: tema.fontSize(13) },
                   ]}
                 >
-                  Notificações
+                  Agendar agora
                 </Text>
               </TouchableOpacity>
             </View>
+          )}
+        </View>
 
-            <View style={{ gap: 10 + tema.espacoExtra }}>
-              {promocoesDestaque.map((promo) => (
-                <TouchableOpacity
-                  key={promo.id}
-                  hitSlop={tema.hitSlopPadrao}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${promo.titulo}: ${promo.descricao}`}
-                  onPress={() => router.push('/(cliente)/pacotes')}
+        <View
+          accessible
+          accessibilityLabel={
+            profissionalFavorito
+              ? `Profissional favorito: ${profissionalFavorito.nome}, com ${profissionalFavorito.total} atendimento(s)`
+              : 'Profissional favorito: ainda sem atendimentos registrados'
+          }
+          style={[
+            styles.cardInfo,
+            {
+              backgroundColor: tema.bgSurface,
+              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+            },
+          ]}
+        >
+          <View style={styles.cardTopoRow}>
+            <Text
+              accessibilityRole="header"
+              style={[
+                styles.secaoTitulo,
+                { color: tema.accent, fontSize: tema.fontSize(14) },
+              ]}
+            >
+              Profissional Favorito
+            </Text>
+            <Ionicons name="heart" size={18} color={tema.accent} accessible={false} />
+          </View>
+
+          {profissionalFavorito ? (
+            <View style={styles.favoritoRow}>
+              <View style={[styles.iconeCirculo, { backgroundColor: tema.bgElevated }]}>
+                <Ionicons name="person-outline" size={20} color={tema.accent} accessible={false} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text
                   style={[
-                    styles.promoItem,
-                    {
-                      backgroundColor: tema.bgElevated,
-                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                      minHeight: tema.minTouchHeight,
-                    },
+                    styles.destaqueTexto,
+                    { color: tema.textPrimary, fontSize: tema.fontSize(15) },
                   ]}
                 >
-                  <Ionicons
-                    name="pricetag-outline"
-                    size={18}
-                    color={tema.accent}
-                    accessible={false}
-                  />
-                  <View style={{ flex: 1 }}>
+                  {profissionalFavorito.nome}
+                </Text>
+                <Text
+                  style={[
+                    styles.detalheTexto,
+                    { color: tema.textSecondary, fontSize: tema.fontSize(12) },
+                  ]}
+                >
+                  {profissionalFavorito.total}{' '}
+                  {profissionalFavorito.total === 1 ? 'atendimento' : 'atendimentos'} com você
+                </Text>
+              </View>
+            </View>
+          ) : (
+            <Text
+              style={[
+                styles.detalheTexto,
+                { color: tema.textSecondary, fontSize: tema.fontSize(13) },
+              ]}
+            >
+              Seu profissional favorito aparecerá aqui após seus atendimentos.
+            </Text>
+          )}
+        </View>
+
+        <View
+          style={[
+            styles.cardInfo,
+            {
+              backgroundColor: tema.bgSurface,
+              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+            },
+          ]}
+        >
+          <View style={styles.cardTopoRow}>
+            <Text
+              accessibilityRole="header"
+              style={[
+                styles.secaoTitulo,
+                { color: tema.accent, fontSize: tema.fontSize(14) },
+              ]}
+            >
+              Notificações de Promoções
+            </Text>
+            <TouchableOpacity
+              hitSlop={tema.hitSlopPadrao}
+              accessibilityRole="button"
+              accessibilityLabel="Ver todas as notificações"
+              onPress={() => router.push('/(cliente)/notificacoes')}
+              style={{ minHeight: tema.minTouchHeight, justifyContent: 'center' }}
+            >
+              <Text
+                style={[
+                  styles.linkAcao,
+                  { color: tema.accent, fontSize: tema.fontSize(12) },
+                ]}
+              >
+                Notificações
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={{ gap: 10 + tema.espacoExtra }}>
+            {promocoesDestaque.map((promo) => (
+              <TouchableOpacity
+                key={promo.id}
+                hitSlop={tema.hitSlopPadrao}
+                accessibilityRole="button"
+                accessibilityLabel={`${promo.titulo}: ${promo.descricao}`}
+                onPress={() => router.push('/(cliente)/pacotes')}
+                style={[
+                  styles.promoItem,
+                  {
+                    backgroundColor: tema.bgElevated,
+                    borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                    minHeight: tema.minTouchHeight,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="pricetag-outline"
+                  size={18}
+                  color={tema.accent}
+                  accessible={false}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={[
+                      styles.promoTitulo,
+                      { color: tema.textPrimary, fontSize: tema.fontSize(14) },
+                    ]}
+                  >
+                    {promo.titulo}
+                  </Text>
+                  {!config.modoCalmo && (
                     <Text
                       style={[
-                        styles.promoTitulo,
-                        { color: tema.textPrimary, fontSize: tema.fontSize(14) },
+                        styles.detalheTexto,
+                        { color: tema.textSecondary, fontSize: tema.fontSize(12) },
                       ]}
                     >
-                      {promo.titulo}
+                      {promo.descricao}
                     </Text>
-                    {!config.modoCalmo && (
+                  )}
+                </View>
+                <Ionicons
+                  name="chevron-forward"
+                  size={18}
+                  color={tema.textSecondary}
+                  accessible={false}
+                />
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+
+        <View
+          style={[
+            styles.cardInfo,
+            {
+              backgroundColor: tema.bgSurface,
+              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+            },
+          ]}
+        >
+          <View style={styles.cardTopoRow}>
+            <Text
+              accessibilityRole="header"
+              style={[
+                styles.secaoTitulo,
+                { color: tema.accent, fontSize: tema.fontSize(14) },
+              ]}
+            >
+              Pacotes Promocionais
+            </Text>
+            <TouchableOpacity
+              hitSlop={tema.hitSlopPadrao}
+              accessibilityRole="button"
+              accessibilityLabel="Ver todos os pacotes promocionais"
+              onPress={() => router.push('/(cliente)/pacotes')}
+              style={{ minHeight: tema.minTouchHeight, justifyContent: 'center' }}
+            >
+              <Text
+                style={[
+                  styles.linkAcao,
+                  { color: tema.accent, fontSize: tema.fontSize(12) },
+                ]}
+              >
+                Ver todos
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {pacotes.length === 0 ? (
+            <Text
+              style={[
+                styles.detalheTexto,
+                { color: tema.textSecondary, fontSize: tema.fontSize(13) },
+              ]}
+            >
+              Pacotes com até 4 sessões (1 sessão por semana) disponíveis na aba de pacotes.
+            </Text>
+          ) : (
+            <View style={{ gap: 12 + tema.espacoExtra }}>
+              {pacotes.map((pacote) => {
+                const precoFormatado = formatarMoeda(pacote.preco);
+                const regiaoTexto =
+                  pacote.sessoes === 4 || /4\s*sess/i.test(pacote.nome || '')
+                    ? '1 sessão por semana (4 semanas)'
+                    : 'Pacote promocional';
+
+                return (
+                  <View
+                    key={pacote.id}
+                    style={[
+                      styles.pacoteBox,
+                      {
+                        backgroundColor: tema.bgElevated,
+                        borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                      },
+                    ]}
+                  >
+                    <View style={styles.pacoteTopo}>
+                      <Text
+                        style={[
+                          styles.destaqueTexto,
+                          { color: tema.textPrimary, fontSize: tema.fontSize(15), flex: 1 },
+                        ]}
+                      >
+                        {pacote.nome}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.precoDestaque,
+                          { color: tema.accent, fontSize: tema.fontSize(15) },
+                        ]}
+                      >
+                        {precoFormatado}
+                      </Text>
+                    </View>
+
+                    <Text
+                      style={[
+                        styles.regraSemanal,
+                        { color: tema.accent, fontSize: tema.fontSize(12) },
+                      ]}
+                    >
+                      {regiaoTexto}
+                    </Text>
+
+                    {Boolean(pacote.descricao) && !config.modoCalmo && (
                       <Text
                         style={[
                           styles.detalheTexto,
                           { color: tema.textSecondary, fontSize: tema.fontSize(12) },
                         ]}
                       >
-                        {promo.descricao}
+                        {pacote.descricao}
                       </Text>
                     )}
-                  </View>
-                  <Ionicons
-                    name="chevron-forward"
-                    size={18}
-                    color={tema.textSecondary}
-                    accessible={false}
-                  />
-                </TouchableOpacity>
-              ))}
-            </View>
-          </View>
 
-          <View
-            style={[
-              styles.cardInfo,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <View style={styles.cardTopoRow}>
-              <Text
-                accessibilityRole="header"
-                style={[
-                  styles.secaoTitulo,
-                  { color: tema.accent, fontSize: tema.fontSize(14) },
-                ]}
-              >
-                Pacotes Promocionais
-              </Text>
-              <TouchableOpacity
-                hitSlop={tema.hitSlopPadrao}
-                accessibilityRole="button"
-                accessibilityLabel="Ver todos os pacotes promocionais"
-                onPress={() => router.push('/(cliente)/pacotes')}
-                style={{ minHeight: tema.minTouchHeight, justifyContent: 'center' }}
-              >
-                <Text
-                  style={[
-                    styles.linkAcao,
-                    { color: tema.accent, fontSize: tema.fontSize(12) },
-                  ]}
-                >
-                  Ver todos
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            {pacotes.length === 0 ? (
-              <Text
-                style={[
-                  styles.detalheTexto,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                ]}
-              >
-                Pacotes com até 4 sessões (1 sessão por semana) disponíveis na aba de pacotes.
-              </Text>
-            ) : (
-              <View style={{ gap: 12 + tema.espacoExtra }}>
-                {pacotes.map((pacote) => {
-                  const precoFormatado = formatarMoeda(pacote.preco);
-                  const regiaoTexto =
-                    pacote.sessoes === 4 || /4\s*sess/i.test(pacote.nome || '')
-                      ? '1 sessão por semana (4 semanas)'
-                      : 'Pacote promocional';
-
-                  return (
-                    <View
-                      key={pacote.id}
+                    <TouchableOpacity
+                      hitSlop={tema.hitSlopPadrao}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Comprar e agendar ${pacote.nome}, ${precoFormatado}, ${regiaoTexto}`}
+                      onPress={() => abrirPacoteParaAgendar(pacote)}
                       style={[
-                        styles.pacoteBox,
+                        styles.btnComprarAgendar,
                         {
-                          backgroundColor: tema.bgElevated,
-                          borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                          backgroundColor: tema.accent,
+                          minHeight: tema.minTouchHeight,
                         },
                       ]}
                     >
-                      <View style={styles.pacoteTopo}>
-                        <Text
-                          style={[
-                            styles.destaqueTexto,
-                            { color: tema.textPrimary, fontSize: tema.fontSize(15), flex: 1 },
-                          ]}
-                        >
-                          {pacote.nome}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.precoDestaque,
-                            { color: tema.accent, fontSize: tema.fontSize(15) },
-                          ]}
-                        >
-                          {precoFormatado}
-                        </Text>
-                      </View>
-
+                      <Ionicons
+                        name="calendar-outline"
+                        size={18}
+                        color={tema.textOnAccent}
+                        accessible={false}
+                      />
                       <Text
                         style={[
-                          styles.regraSemanal,
-                          { color: tema.accent, fontSize: tema.fontSize(12) },
+                          styles.btnComprarAgendarTexto,
+                          { color: tema.textOnAccent, fontSize: tema.fontSize(13) },
                         ]}
                       >
-                        {regiaoTexto}
+                        Comprar e Agendar
                       </Text>
+                    </TouchableOpacity>
+                  </View>
+                );
+              })}
+            </View>
+          )}
+        </View>
 
-                      {Boolean(pacote.descricao) && !config.modoCalmo && (
-                        <Text
-                          style={[
-                            styles.detalheTexto,
-                            { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                          ]}
-                        >
-                          {pacote.descricao}
-                        </Text>
-                      )}
-
-                      <TouchableOpacity
-                        hitSlop={tema.hitSlopPadrao}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Comprar e agendar ${pacote.nome}, ${precoFormatado}, ${regiaoTexto}`}
-                        onPress={() => abrirPacoteParaAgendar(pacote)}
-                        style={[
-                          styles.btnComprarAgendar,
-                          {
-                            backgroundColor: tema.accent,
-                            minHeight: tema.minTouchHeight,
-                          },
-                        ]}
-                      >
-                        <Ionicons
-                          name="calendar-outline"
-                          size={18}
-                          color={tema.textOnAccent}
-                          accessible={false}
-                        />
-                        <Text
-                          style={[
-                            styles.btnComprarAgendarTexto,
-                            { color: tema.textOnAccent, fontSize: tema.fontSize(13) },
-                          ]}
-                        >
-                          Comprar e Agendar
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  );
-                })}
-              </View>
-            )}
+        <View
+          style={[
+            styles.cardInfo,
+            {
+              backgroundColor: tema.bgSurface,
+              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+            },
+          ]}
+        >
+          <View style={styles.cardTopoRow}>
+            <Text
+              accessibilityRole="header"
+              style={[
+                styles.secaoTitulo,
+                { color: tema.accent, fontSize: tema.fontSize(14),textAlign:'center' },
+              ]}
+            >
+              Endereço & Contato
+            </Text>
+            <Ionicons name="location-outline" size={18} color={tema.accent} accessible={false} />
           </View>
-        </ScrollView>
-      </SafeAreaView>
-    </LinearGradient>
+
+          <TouchableOpacity
+            hitSlop={tema.hitSlopPadrao}
+            accessibilityRole="button"
+            accessibilityLabel="Abrir localização da esmalteria no Google Maps"
+            onPress={abrirMapaEndereco}
+            style={[
+              styles.enderecoBox,
+              {
+                backgroundColor: tema.bgElevated,
+                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                minHeight: tema.minTouchHeight,
+              },
+            ]}
+          >
+            <View style={{ flex: 1 }}>
+              {!config.modoCalmo && (
+                <Text
+                  style={[
+                    styles.enderecoLabel,
+                    { color: tema.textSecondary, fontSize: tema.fontSize(11), textAlign:'center' },
+                  ]}
+                >
+                  Toque para abrir no mapa
+                </Text>
+              )}
+              <Text
+                style={[
+                  styles.destaqueTexto,
+                  { color: tema.textPrimary, fontSize: tema.fontSize(13),textAlign:'center' },
+                ]}
+              >
+                {ENDERECO_ESMALTARIA}
+              </Text>
+            </View>
+            <Ionicons name="open-outline" size={18} color={tema.accent} accessible={false} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            hitSlop={tema.hitSlopPadrao}
+            accessibilityRole="button"
+            accessibilityLabel="Abrir conversa no WhatsApp"
+            onPress={abrirWhatsApp}
+            style={[
+              styles.btnWhatsapp,
+              {
+                backgroundColor: COR_WHATSAPP_BG,
+                minHeight: tema.minTouchHeight,
+              },
+            ]}
+          >
+            <Ionicons
+              name="logo-whatsapp"
+              size={20}
+              color={COR_WHATSAPP_TEXTO}
+              accessible={false}
+            />
+            <Text
+              style={[
+                styles.btnWhatsappTexto,
+                { color: COR_WHATSAPP_TEXTO, fontSize: tema.fontSize(14) },
+              ]}
+            >
+              Falar no WhatsApp
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   tela: { flex: 1, paddingHorizontal: 16 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    marginTop: 10,
-    marginBottom: 8,
-  },
-  menuButton: {
-    borderRadius: 12,
+  scrollContainer: { paddingTop: 14 },
+  boasVindasBox: {
+    borderRadius: 14,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     borderWidth: 1,
-    justifyContent: 'center',
     alignItems: 'center',
   },
-  saudacao: { fontWeight: 'bold' },
-  subtitulo: { marginTop: 2 },
-  scrollContainer: { paddingTop: 6 },
+  saudacao: { fontWeight: 'bold', textAlign: 'center' },
+  subtitulo: { marginTop: 2, textAlign: 'center' },
   atalhoPrincipal: {
     borderRadius: 14,
     padding: 16,
@@ -893,4 +966,30 @@ const styles = StyleSheet.create({
     marginTop: 6,
   },
   btnComprarAgendarTexto: { fontWeight: 'bold' },
+  enderecoBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  enderecoLabel: {
+    fontWeight: '600',
+    marginBottom: 2,
+  },
+  btnWhatsapp: {
+    borderRadius: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 10,
+  },
+  btnWhatsappTexto: {
+    fontWeight: 'bold',
+  },
 });

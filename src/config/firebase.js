@@ -8,8 +8,12 @@ import {
 import {
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
+import { Platform } from 'react-native';
 
 const firebaseConfig = {
   apiKey: 'AIzaSyC_5QFMiGeN_9UHV3dJUfC3FbEYNwSKM5M',
@@ -22,11 +26,27 @@ const firebaseConfig = {
 
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
+function criarFirestore() {
+  if (Platform.OS === 'web') {
+    return initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+      useFetchStreams: false,
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+    });
+  }
+
+  return initializeFirestore(app, {
+    experimentalForceLongPolling: true,
+    useFetchStreams: false,
+    localCache: memoryLocalCache(),
+  });
+}
+
 let dbInstance;
 try {
-  dbInstance = initializeFirestore(app, {
-    experimentalForceLongPolling: true,
-  });
+  dbInstance = criarFirestore();
 } catch {
   dbInstance = getFirestore(app);
 }
@@ -34,11 +54,19 @@ try {
 export const db = dbInstance;
 export const storage = getStorage(app);
 
-let authInstance;
-try {
-  authInstance = initializeAuth(app, {
+function criarAuth() {
+  if (Platform.OS === 'web') {
+    return getAuth(app);
+  }
+
+  return initializeAuth(app, {
     persistence: getReactNativePersistence(AsyncStorage),
   });
+}
+
+let authInstance;
+try {
+  authInstance = criarAuth();
 } catch {
   authInstance = getAuth(app);
 }

@@ -1,1164 +1,829 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import {
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigation } from 'expo-router';
+import { onAuthStateChanged } from 'firebase/auth';
+import { collection, doc, onSnapshot, updateDoc } from 'firebase/firestore';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  RefreshControl,
+  FlatList,
+  Modal,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { db } from '../../config/firebase';
+import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
-const DIAS_SEMANA = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
-const MESES = [
-  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
-  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
-];
-const FILTROS_STATUS = [
-  { key: 'todos', label: 'Todos' },
-  { key: 'confirmado', label: 'Confirmados' },
-  { key: 'concluido', label: 'Concluídos' },
-  { key: 'cancelado', label: 'Cancelados' },
-];
+const STATUS_DISPONIVEIS = ['pendente', 'confirmado', 'concluido', 'cancelado'];
 
-function formatarMoeda(valor) {
-  const numero = Number(valor) || 0;
-  return `R$ ${numero.toFixed(2).replace('.', ',')}`;
-}
-
-function obterHojeIso() {
-  const agora = new Date();
-  const yyyy = String(agora.getFullYear());
-  const mm = String(agora.getMonth() + 1).padStart(2, '0');
-  const dd = String(agora.getDate()).padStart(2, '0');
-  return `${yyyy}-${mm}-${dd}`;
-}
-
-function normalizarStatus(status) {
-  const s = String(status || 'confirmado').trim().toLowerCase();
-  if (s === 'concluido' || s === 'concluído') return 'concluido';
-  if (s === 'cancelado') return 'cancelado';
-  return 'confirmado';
-}
-
-function rotuloStatus(statusNorm) {
-  if (statusNorm === 'concluido') return 'Concluído';
-  if (statusNorm === 'cancelado') return 'Cancelado';
-  return 'Confirmado';
-}
-
-function getEstiloStatus(statusNorm, tema, altoContraste) {
-  switch (statusNorm) {
+function obterCorStatus(status, tema) {
+  switch (String(status || 'pendente').toLowerCase()) {
+    case 'confirmado':
+      return tema.accent;
     case 'concluido':
-      return {
-        pill: {
-          backgroundColor: tema.infoSoft,
-          borderColor: altoContraste ? tema.info : 'rgba(144, 202, 249, 0.35)',
-        },
-        texto: { color: tema.info },
-      };
+      return '#4ADE80';
     case 'cancelado':
-      return {
-        pill: {
-          backgroundColor: tema.dangerSoft,
-          borderColor: altoContraste ? tema.danger : 'rgba(255, 123, 123, 0.35)',
-        },
-        texto: { color: tema.danger },
-      };
+      return tema.danger;
     default:
-      return {
-        pill: {
-          backgroundColor: tema.successSoft,
-          borderColor: altoContraste ? tema.success : 'rgba(165, 214, 167, 0.35)',
-        },
-        texto: { color: tema.success },
-      };
+      return '#FBBF24';
   }
 }
 
-function gerarGradeDoMes(ano, mes, hojeIso) {
-  const primeiroDiaSemana = new Date(ano, mes, 1).getDay();
-  const totalDias = new Date(ano, mes + 1, 0).getDate();
-  const celulas = [];
-
-  for (let i = 0; i < primeiroDiaSemana; i++) celulas.push(null);
-
-  for (let d = 1; d <= totalDias; d++) {
-    const mm = String(mes + 1).padStart(2, '0');
-    const dd = String(d).padStart(2, '0');
-    const iso = `${ano}-${mm}-${dd}`;
-
-    celulas.push({
-      iso,
-      diaNumero: dd,
-      formatada: `${dd}/${mm}/${ano}`,
-      ehHoje: iso === hojeIso,
-    });
-  }
-
-  while (celulas.length % 7 !== 0) celulas.push(null);
-  return celulas;
-}
-
-export default function AdminAgendaGeralScreen() {
-  const router = useRouter();
+export default function TelaAgendaAdmin() {
+  const navigation = useNavigation();
   const { tema, config } = useAcessibilidade();
-  const hojeIso = useMemo(() => obterHojeIso(), []);
-
-  const [mesVisivel, setMesVisivel] = useState(() => {
-    const agora = new Date();
-    return { ano: agora.getFullYear(), mes: agora.getMonth() };
-  });
-
-  const [diaSelecionadoIso, setDiaSelecionadoIso] = useState(hojeIso);
-  const [profissionalFiltroId, setProfissionalFiltroId] = useState('TODAS');
-  const [statusFiltro, setStatusFiltro] = useState('todos');
 
   const [agendamentos, setAgendamentos] = useState([]);
   const [profissionais, setProfissionais] = useState([]);
+  const [filtroStatus, setFiltroStatus] = useState('todos');
+  const [filtroProfissional, setFiltroProfissional] = useState('todas');
   const [carregando, setCarregando] = useState(true);
-  const [atualizando, setAtualizando] = useState(false);
-  const [processandoId, setProcessandoId] = useState(null);
+
+  const [modalFiltroAberto, setModalFiltroAberto] = useState(false);
+  const [agendamentoSelecionado, setAgendamentoSelecionado] = useState(null);
+  const [salvandoProfissional, setSalvandoProfissional] = useState(false);
 
   useEffect(() => {
-    setCarregando(true);
+    let unsubAgendamentos = null;
+    let unsubUsuarios = null;
 
-    const unsubAgendamentos = onSnapshot(
-      collection(db, 'agendamentos'),
-      (snapshot) => {
-        const lista = [];
-        snapshot.forEach((docSnap) => {
-          lista.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        setAgendamentos(lista);
-        setCarregando(false);
-        setAtualizando(false);
-      },
-      (error) => {
-        console.error('Erro ao carregar agenda geral:', error);
-        Alert.alert('Erro', 'Não foi possível carregar os agendamentos do salão.');
-        setCarregando(false);
-        setAtualizando(false);
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      if (unsubAgendamentos) {
+        unsubAgendamentos();
+        unsubAgendamentos = null;
       }
-    );
-
-    const qProf = query(
-      collection(db, 'usuarios'),
-      where('nivelAcesso', '==', 'profissional')
-    );
-
-    const unsubProf = onSnapshot(
-      qProf,
-      (snapshot) => {
-        const listaProf = [];
-        snapshot.forEach((docSnap) => {
-          listaProf.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        listaProf.sort((a, b) => (a.nome || '').localeCompare(b.nome || ''));
-        setProfissionais(listaProf);
-      },
-      (error) => {
-        console.error('Erro ao carregar profissionais:', error);
+      if (unsubUsuarios) {
+        unsubUsuarios();
+        unsubUsuarios = null;
       }
-    );
 
-    return () => {
-      unsubAgendamentos();
-      unsubProf();
-    };
-  }, []);
-
-  const mapaProfissionais = useMemo(() => {
-    const map = new Map();
-    profissionais.forEach((p) => {
-      map.set(p.id, p.nome || 'Profissional');
-    });
-    return map;
-  }, [profissionais]);
-
-  const mudarMes = useCallback((delta) => {
-    setMesVisivel((atual) => {
-      const nova = new Date(atual.ano, atual.mes + delta, 1);
-      return { ano: nova.getFullYear(), mes: nova.getMonth() };
-    });
-  }, []);
-
-  function irParaHoje() {
-    const agora = new Date();
-    setMesVisivel({ ano: agora.getFullYear(), mes: agora.getMonth() });
-    setDiaSelecionadoIso(hojeIso);
-  }
-
-  function handleRefresh() {
-    setAtualizando(true);
-    setTimeout(() => setAtualizando(false), 500);
-  }
-
-  const gradeDoMes = useMemo(
-    () => gerarGradeDoMes(mesVisivel.ano, mesVisivel.mes, hojeIso),
-    [mesVisivel, hojeIso]
-  );
-
-  const contagemPorDia = useMemo(() => {
-    const counts = new Map();
-    agendamentos.forEach((item) => {
-      if (normalizarStatus(item.status) === 'cancelado') return;
-      const profId = item.idProfissional || item.profissionalId || '';
-      if (profissionalFiltroId !== 'TODAS' && profId !== profissionalFiltroId) {
+      if (!user) {
+        setAgendamentos([]);
+        setProfissionais([]);
+        setCarregando(false);
         return;
       }
-      const dataDoc = item.data || item.dataAgendamento || '';
-      if (!dataDoc) return;
-      counts.set(dataDoc, (counts.get(dataDoc) || 0) + 1);
-    });
-    return counts;
-  }, [agendamentos, profissionalFiltroId]);
 
-  const agendamentosDoDiaBase = useMemo(() => {
-    return agendamentos
-      .filter((item) => {
-        const dataDoc = item.data || item.dataAgendamento || '';
-        if (dataDoc !== diaSelecionadoIso) return false;
+      setCarregando(true);
 
-        const profId = item.idProfissional || item.profissionalId || '';
-        if (profissionalFiltroId !== 'TODAS' && profId !== profissionalFiltroId) {
-          return false;
+      unsubAgendamentos = onSnapshot(
+        collection(db, 'agendamentos'),
+        (snapshot) => {
+          const lista = snapshot.docs.map((item) => ({
+            id: item.id,
+            ...item.data(),
+          }));
+          lista.sort((a, b) => {
+            const dataA = `${a.data || ''} ${a.horario || ''}`;
+            const dataB = `${b.data || ''} ${b.horario || ''}`;
+            return dataA.localeCompare(dataB);
+          });
+          setAgendamentos(lista);
+          setCarregando(false);
+        },
+        (erro) => {
+          if (erro.code !== 'permission-denied') {
+            console.error('Erro ao buscar agendamentos:', erro);
+          }
+          setCarregando(false);
         }
-        return true;
-      })
-      .sort((a, b) => (a.horario || '').localeCompare(b.horario || ''));
-  }, [agendamentos, diaSelecionadoIso, profissionalFiltroId]);
+      );
 
-  const agendamentosFiltrados = useMemo(() => {
-    if (statusFiltro === 'todos') return agendamentosDoDiaBase;
-    return agendamentosDoDiaBase.filter(
-      (item) => normalizarStatus(item.status) === statusFiltro
-    );
-  }, [agendamentosDoDiaBase, statusFiltro]);
+      unsubUsuarios = onSnapshot(
+        collection(db, 'usuarios'),
+        (snapshot) => {
+          const listaProf = [];
+          snapshot.forEach((docSnap) => {
+            const dados = docSnap.data();
+            if (dados.nivelAcesso === 'profissional') {
+              listaProf.push({
+                id: docSnap.id,
+                nome: dados.nome || dados.email || 'Profissional',
+              });
+            }
+          });
+          listaProf.sort((a, b) => a.nome.localeCompare(b.nome));
+          setProfissionais(listaProf);
+        },
+        (erro) => {
+          if (erro.code !== 'permission-denied') {
+            console.error('Erro ao buscar profissionais:', erro);
+          }
+        }
+      );
+    });
 
-  const resumoDiaSelecionado = useMemo(() => {
-    const validos = agendamentosDoDiaBase.filter(
-      (a) => normalizarStatus(a.status) !== 'cancelado'
-    );
-    const faturamentoDia = validos.reduce(
-      (acc, item) => acc + (Number(item.preco) || 0),
-      0
-    );
-    return {
-      total: agendamentosDoDiaBase.length,
-      ativos: validos.length,
-      faturamentoDia,
+    return () => {
+      if (unsubAgendamentos) unsubAgendamentos();
+      if (unsubUsuarios) unsubUsuarios();
+      unsubAuth();
     };
-  }, [agendamentosDoDiaBase]);
+  }, []);
 
-  async function alterarStatusAgendamento(item, novoStatus) {
-    setProcessandoId(item.id);
-    try {
-      await updateDoc(doc(db, 'agendamentos', item.id), {
-        status: novoStatus,
-        atualizadoEm: serverTimestamp(),
-      });
-    } catch (error) {
-      console.error('Erro ao atualizar agendamento pelo admin:', error);
-      Alert.alert('Erro', 'Não foi possível atualizar o status do agendamento.');
-    } finally {
-      setProcessandoId(null);
+  function abrirMenuLateral() {
+    if (typeof navigation.openDrawer === 'function') {
+      navigation.openDrawer();
+    } else if (typeof navigation.dispatch === 'function') {
+      navigation.dispatch({ type: 'OPEN_DRAWER' });
     }
   }
 
-  function confirmarAlteracaoStatus(item, novoStatus) {
-    const rotuloAcao = novoStatus === 'concluido' ? 'concluir' : 'cancelar';
-    const nomeCli = item.nomeCliente || item.clienteNome || 'Cliente';
-    Alert.alert(
-      `${novoStatus === 'concluido' ? 'Concluir' : 'Cancelar'} Agendamento`,
-      `Deseja ${rotuloAcao} o atendimento de ${nomeCli} às ${item.horario || '--:--'}?`,
-      [
-        { text: 'Voltar', style: 'cancel' },
-        {
-          text: 'Confirmar',
-          style: novoStatus === 'cancelado' ? 'destructive' : 'default',
-          onPress: () => alterarStatusAgendamento(item, novoStatus),
-        },
-      ]
-    );
+  async function atualizarStatusAgendamento(itemId, novoStatus) {
+    try {
+      await updateDoc(doc(db, 'agendamentos', itemId), {
+        status: novoStatus,
+      });
+    } catch (error) {
+      console.error('Erro ao atualizar status do agendamento:', error);
+      Alert.alert('Erro', 'Não foi possível atualizar o status.');
+    }
   }
 
-  const diaFormatadoExibicao = useMemo(() => {
-    if (!diaSelecionadoIso) return '';
-    const [aaaa, mm, dd] = diaSelecionadoIso.split('-');
-    return `${dd}/${mm}/${aaaa}`;
-  }, [diaSelecionadoIso]);
+  async function atribuirProfissional(prof) {
+    if (!agendamentoSelecionado) return;
+    setSalvandoProfissional(true);
+    try {
+      await updateDoc(doc(db, 'agendamentos', agendamentoSelecionado.id), {
+        idProfissional: prof ? prof.id : null,
+        profissionalId: prof ? prof.id : null,
+        profissionalNome: prof ? prof.nome : null,
+      });
+      setAgendamentoSelecionado(null);
+    } catch (error) {
+      console.error('Erro ao atribuir profissional:', error);
+      Alert.alert('Erro', 'Não foi possível vincular a profissional.');
+    } finally {
+      setSalvandoProfissional(false);
+    }
+  }
+
+  const nomeProfissionalFiltro = useMemo(() => {
+    if (filtroProfissional === 'todas') return 'Todas profissionais';
+    if (filtroProfissional === 'sem_definir') return 'Sem definir';
+    const encontrada = profissionais.find((p) => p.id === filtroProfissional);
+    return encontrada ? encontrada.nome : 'Profissional';
+  }, [filtroProfissional, profissionais]);
+
+  const temFiltroAtivo = filtroStatus !== 'todos' || filtroProfissional !== 'todas';
+
+  const agendamentosFiltrados = useMemo(() => {
+    return agendamentos.filter((item) => {
+      const statusOk =
+        filtroStatus === 'todos' ||
+        String(item.status || 'pendente').toLowerCase() === filtroStatus;
+
+      const profId = item.idProfissional || item.profissionalId || '';
+      const profNome = (item.profissionalNome || '').trim();
+
+      let profOk = true;
+      if (filtroProfissional === 'sem_definir') {
+        profOk = !profId && !profNome;
+      } else if (filtroProfissional !== 'todas') {
+        profOk = profId === filtroProfissional || profNome === filtroProfissional;
+      }
+
+      return statusOk && profOk;
+    });
+  }, [agendamentos, filtroStatus, filtroProfissional]);
+
+  const bordaPadrao = config.altoContraste ? tema.accentBorder : tema.borderSubtle;
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      <View
-        style={[
-          styles.topBar,
-          {
-            backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
-          },
-        ]}
-      >
+    <SafeAreaView style={[styles.tela, { backgroundColor: tema.bgPrimary }]}>
+      <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
+
+      <View style={styles.header}>
         <TouchableOpacity
-          onPress={() => router.back()}
           hitSlop={tema.hitSlopPadrao}
           accessibilityRole="button"
-          accessibilityLabel="Voltar para a tela anterior"
+          accessibilityLabel="Abrir menu lateral"
           style={[
-            styles.iconButton,
+            styles.menuButton,
             {
-              backgroundColor: tema.bgElevated,
               minWidth: tema.minTouchHeight,
               minHeight: tema.minTouchHeight,
-              borderWidth: config.altoContraste ? 1 : 0,
-              borderColor: tema.borderSubtle,
             },
           ]}
+          onPress={abrirMenuLateral}
         >
-          <Ionicons name="arrow-back" size={22} color={tema.textPrimary} />
+          <Ionicons name="menu" size={24} color={tema.accent} accessible={false} />
         </TouchableOpacity>
-
-        <Text
-          accessibilityRole="header"
-          style={[
-            styles.topTitle,
-            { color: tema.textPrimary, fontSize: tema.fontSize(18) },
-          ]}
-        >
-          Agenda Geral
-        </Text>
+        <View style={styles.headerTextos}>
+          <Text
+            accessibilityRole="header"
+            style={[styles.tituloTopo, { color: tema.textPrimary, fontSize: tema.fontSize(20) }]}
+          >
+            Agenda da Equipe
+          </Text>
+          {!config.modoCalmo && (
+            <Text style={[styles.subtituloTopo, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+              {agendamentosFiltrados.length}{' '}
+              {agendamentosFiltrados.length === 1 ? 'atendimento exibido' : 'atendimentos exibidos'}
+            </Text>
+          )}
+        </View>
 
         <TouchableOpacity
-          onPress={irParaHoje}
           hitSlop={tema.hitSlopPadrao}
           accessibilityRole="button"
-          accessibilityLabel="Ir para a data de hoje"
+          accessibilityLabel="Abrir filtros da agenda"
           style={[
-            styles.hojePill,
+            styles.filtroTriggerBtn,
             {
-              backgroundColor: tema.accentSoft,
-              borderColor: tema.accentBorder,
-              minHeight: tema.minTouchHeight,
-              justifyContent: 'center',
+              backgroundColor: temFiltroAtivo ? tema.bgElevated : tema.bgSurface,
+              borderColor: temFiltroAtivo ? tema.accent : bordaPadrao,
+              minHeight: Math.max(40, tema.minTouchHeight),
             },
           ]}
+          onPress={() => setModalFiltroAberto(true)}
         >
+          <Ionicons
+            name="options-outline"
+            size={17}
+            color={temFiltroAtivo ? tema.accent : tema.textPrimary}
+            accessible={false}
+          />
           <Text
-            style={[
-              styles.hojePillTexto,
-              { color: tema.accent, fontSize: tema.fontSize(12) },
-            ]}
+            style={{
+              color: temFiltroAtivo ? tema.accent : tema.textPrimary,
+              fontWeight: '700',
+              fontSize: tema.fontSize(12),
+            }}
           >
-            Hoje
+            Filtros
           </Text>
+          {temFiltroAtivo && <View style={[styles.filtroPonto, { backgroundColor: tema.accent }]} />}
         </TouchableOpacity>
       </View>
 
-      <ScrollView
-        contentContainerStyle={[
-          styles.content,
-          { paddingBottom: 88 + tema.espacoExtra },
-        ]}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={atualizando}
-            onRefresh={handleRefresh}
-            tintColor={tema.accent}
-            colors={[tema.accent]}
-          />
-        }
-      >
-        <Text
-          style={[
-            styles.secaoLabel,
-            { color: tema.accent, fontSize: tema.fontSize(12) },
-          ]}
-        >
-          Profissionais do Salão
-        </Text>
-
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={[styles.chipsRow, { gap: 8 + tema.espacoExtra }]}
-        >
+      {temFiltroAtivo && (
+        <View style={styles.resumoFiltrosRow}>
+          <Text numberOfLines={1} style={[styles.resumoFiltrosTxt, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+            Status: <Text style={{ color: tema.accent, fontWeight: '700', textTransform: 'capitalize' }}>{filtroStatus}</Text>
+            {'  •  '}
+            <Text style={{ color: tema.accent, fontWeight: '700' }}>{nomeProfissionalFiltro}</Text>
+          </Text>
           <TouchableOpacity
             hitSlop={tema.hitSlopPadrao}
             accessibilityRole="button"
-            accessibilityLabel={`Filtrar por todas as profissionais, total ${profissionais.length}`}
-            accessibilityState={{ selected: profissionalFiltroId === 'TODAS' }}
-            style={[
-              styles.chipProf,
-              {
-                minHeight: tema.minTouchHeight,
-                justifyContent: 'center',
-                backgroundColor:
-                  profissionalFiltroId === 'TODAS' ? tema.accent : tema.bgSurface,
-                borderColor:
-                  profissionalFiltroId === 'TODAS'
-                    ? tema.accent
-                    : tema.borderSubtle,
-              },
-            ]}
-            onPress={() => setProfissionalFiltroId('TODAS')}
+            onPress={() => {
+              setFiltroStatus('todos');
+              setFiltroProfissional('todas');
+            }}
           >
-            <Text
-              style={[
-                styles.chipProfTexto,
-                {
-                  fontSize: tema.fontSize(12),
-                  color:
-                    profissionalFiltroId === 'TODAS'
-                      ? tema.textOnAccent
-                      : tema.textSecondary,
-                  fontWeight: profissionalFiltroId === 'TODAS' ? 'bold' : '600',
-                },
-              ]}
-            >
-              Todas ({profissionais.length})
+            <Text style={{ color: tema.accent, fontWeight: '700', fontSize: tema.fontSize(12) }}>
+              Limpar
             </Text>
           </TouchableOpacity>
+        </View>
+      )}
 
-          {profissionais.map((prof) => {
-            const ativo = profissionalFiltroId === prof.id;
-            const nomeProf = prof.nome || 'Profissional';
+      {carregando ? (
+        <ActivityIndicator color={tema.accent} style={{ marginTop: 40 }} />
+      ) : (
+        <FlatList
+          data={agendamentosFiltrados}
+          keyExtractor={(item) => item.id}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.lista,
+            { paddingBottom: 88 + tema.espacoExtra, gap: 12 + tema.espacoExtra },
+          ]}
+          ListEmptyComponent={
+            <View style={[styles.vazioBox, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+              <Ionicons name="calendar-clear-outline" size={28} color={tema.textMuted} accessible={false} />
+              <Text style={[styles.vazioTexto, { color: tema.textSecondary, fontSize: tema.fontSize(14) }]}>
+                Nenhum agendamento encontrado para este filtro.
+              </Text>
+            </View>
+          }
+          renderItem={({ item }) => {
+            const statusAtual = String(item.status || 'pendente').toLowerCase();
+            const corStatus = obterCorStatus(statusAtual, tema);
+            const valorNum = Number(item.valor || item.preco || 0);
+            const nomeProf = item.profissionalNome || 'Atribuir profissional';
+            const temProfissional = Boolean(item.profissionalNome);
+
             return (
-              <TouchableOpacity
-                key={prof.id}
-                hitSlop={tema.hitSlopPadrao}
-                accessibilityRole="button"
-                accessibilityLabel={`Filtrar agenda por ${nomeProf}`}
-                accessibilityState={{ selected: ativo }}
+              <View
                 style={[
-                  styles.chipProf,
+                  styles.card,
                   {
-                    minHeight: tema.minTouchHeight,
-                    justifyContent: 'center',
-                    backgroundColor: ativo ? tema.accent : tema.bgSurface,
-                    borderColor: ativo ? tema.accent : tema.borderSubtle,
+                    backgroundColor: tema.bgSurface,
+                    borderColor: bordaPadrao,
                   },
                 ]}
-                onPress={() => setProfissionalFiltroId(prof.id)}
               >
-                <Text
+                <View style={styles.cardTopo}>
+                  <View style={[styles.horarioBox, { backgroundColor: tema.bgElevated, borderColor: bordaPadrao }]}>
+                    <Text style={[styles.horarioTxt, { color: tema.accent, fontSize: tema.fontSize(14) }]}>
+                      {item.horario || '--:--'}
+                    </Text>
+                    <Text style={[styles.dataTxt, { color: tema.textSecondary, fontSize: tema.fontSize(11) }]}>
+                      {item.data || 'Sem data'}
+                    </Text>
+                  </View>
+
+                  <View style={styles.infoPrincipal}>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.cardTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(16) }]}
+                    >
+                      {item.servicoNome || item.servico || 'Serviço'}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[styles.cardCliente, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}
+                    >
+                      {item.clienteNome || item.clienteEmail || 'Cliente'}
+                    </Text>
+                  </View>
+
+                  <View style={styles.valorColuna}>
+                    <Text style={[styles.valorTxt, { color: tema.textPrimary, fontSize: tema.fontSize(15) }]}>
+                      R$ {valorNum.toFixed(2).replace('.', ',')}
+                    </Text>
+                    <View style={[styles.statusBadge, { backgroundColor: tema.bgElevated }]}>
+                      <View style={[styles.statusDot, { backgroundColor: corStatus }]} />
+                      <Text
+                        style={{
+                          color: corStatus,
+                          fontSize: tema.fontSize(11),
+                          fontWeight: '700',
+                          textTransform: 'capitalize',
+                        }}
+                      >
+                        {statusAtual}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+
+                <TouchableOpacity
+                  hitSlop={tema.hitSlopPadrao}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Profissional: ${nomeProf}. Toque para alterar`}
                   style={[
-                    styles.chipProfTexto,
+                    styles.profRowBtn,
                     {
-                      fontSize: tema.fontSize(12),
-                      color: ativo ? tema.textOnAccent : tema.textSecondary,
-                      fontWeight: ativo ? 'bold' : '600',
+                      backgroundColor: tema.bgElevated,
+                      borderColor: temProfissional ? bordaPadrao : tema.accentBorder,
+                      minHeight: Math.max(38, tema.minTouchHeight),
                     },
                   ]}
+                  onPress={() => setAgendamentoSelecionado(item)}
                 >
-                  {nomeProf}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
-
-        <View
-          style={[
-            styles.calendarioCard,
-            {
-              backgroundColor: tema.bgSurface,
-              borderColor: tema.borderSubtle,
-              marginBottom: 14 + tema.espacoExtra,
-            },
-          ]}
-        >
-          <View style={styles.calendarioHeader}>
-            <TouchableOpacity
-              onPress={() => mudarMes(-1)}
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Mês anterior"
-              style={[
-                styles.botaoMes,
-                {
-                  backgroundColor: tema.bgElevated,
-                  minWidth: tema.minTouchHeight,
-                  minHeight: tema.minTouchHeight,
-                  borderWidth: config.altoContraste ? 1 : 0,
-                  borderColor: tema.borderSubtle,
-                },
-              ]}
-            >
-              <Ionicons name="chevron-back" size={18} color={tema.textPrimary} />
-            </TouchableOpacity>
-
-            <Text
-              accessibilityRole="header"
-              style={[
-                styles.calendarioMesTitulo,
-                { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-              ]}
-            >
-              {MESES[mesVisivel.mes]} {mesVisivel.ano}
-            </Text>
-
-            <TouchableOpacity
-              onPress={() => mudarMes(1)}
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Próximo mês"
-              style={[
-                styles.botaoMes,
-                {
-                  backgroundColor: tema.bgElevated,
-                  minWidth: tema.minTouchHeight,
-                  minHeight: tema.minTouchHeight,
-                  borderWidth: config.altoContraste ? 1 : 0,
-                  borderColor: tema.borderSubtle,
-                },
-              ]}
-            >
-              <Ionicons name="chevron-forward" size={18} color={tema.textPrimary} />
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.calendarioLinha}>
-            {DIAS_SEMANA.map((d) => (
-              <View key={d} style={styles.celulaCalendario}>
-                <Text
-                  style={[
-                    styles.cabecalhoSemana,
-                    { color: tema.textMuted, fontSize: tema.fontSize(11) },
-                  ]}
-                >
-                  {d}
-                </Text>
-              </View>
-            ))}
-          </View>
-
-          <View style={styles.calendarioLinha}>
-            {gradeDoMes.map((diaObj, index) => {
-              if (!diaObj) {
-                return <View key={`vazio-${index}`} style={styles.celulaCalendario} />;
-              }
-
-              const selecionado = diaSelecionadoIso === diaObj.iso;
-              const qtdMarcacoes = contagemPorDia.get(diaObj.iso) || 0;
-              const descricaoDia = `${diaObj.formatada}${
-                diaObj.ehHoje ? ', hoje' : ''
-              }${
-                qtdMarcacoes > 0
-                  ? `, ${qtdMarcacoes} ${qtdMarcacoes === 1 ? 'agendamento' : 'agendamentos'}`
-                  : ', sem agendamentos'
-              }`;
-
-              return (
-                <View key={diaObj.iso} style={styles.celulaCalendario}>
-                  <TouchableOpacity
-                    onPress={() => setDiaSelecionadoIso(diaObj.iso)}
-                    accessibilityRole="button"
-                    accessibilityLabel={descricaoDia}
-                    accessibilityState={{ selected: selecionado }}
+                  <Ionicons
+                    name={temProfissional ? 'sparkles-outline' : 'person-add-outline'}
+                    size={15}
+                    color={temProfissional ? tema.accent : '#FBBF24'}
+                    accessible={false}
+                  />
+                  <Text
+                    numberOfLines={1}
                     style={[
-                      styles.cardDia,
+                      styles.profRowTexto,
                       {
-                        backgroundColor: selecionado ? tema.accent : tema.bgElevated,
-                        borderColor: selecionado
-                          ? tema.accent
-                          : diaObj.ehHoje
-                          ? tema.accentBorder
-                          : config.altoContraste
-                          ? tema.borderSubtle
-                          : 'transparent',
+                        color: temProfissional ? tema.textPrimary : '#FBBF24',
+                        fontSize: tema.fontSize(12),
                       },
                     ]}
                   >
-                    <Text
-                      style={[
-                        styles.diaNumeroTexto,
-                        {
-                          fontSize: tema.fontSize(13),
-                          color: selecionado ? tema.textOnAccent : tema.textPrimary,
-                        },
-                      ]}
-                    >
-                      {diaObj.diaNumero}
-                    </Text>
+                    {nomeProf}
+                  </Text>
+                  <Ionicons name="chevron-down" size={14} color={tema.textSecondary} accessible={false} />
+                </TouchableOpacity>
 
-                    {qtdMarcacoes > 0 && (
-                      <View
+                <View style={styles.acoesStatus}>
+                  {STATUS_DISPONIVEIS.map((st) => {
+                    const selecionado = statusAtual === st;
+                    return (
+                      <TouchableOpacity
+                        key={st}
+                        hitSlop={tema.hitSlopPadrao}
+                        accessibilityRole="button"
+                        accessibilityState={{ selected: selecionado }}
                         style={[
-                          styles.pontoEvento,
+                          styles.statusBtn,
                           {
-                            backgroundColor: selecionado
-                              ? tema.textOnAccent
-                              : tema.accent,
+                            backgroundColor: selecionado ? tema.accent : tema.bgElevated,
+                            borderColor: selecionado ? tema.accent : bordaPadrao,
+                            minHeight: Math.max(36, tema.minTouchHeight),
                           },
                         ]}
-                      />
+                        onPress={() => atualizarStatusAgendamento(item.id, st)}
+                      >
+                        <Text
+                          numberOfLines={1}
+                          style={{
+                            color: selecionado ? tema.textOnAccent : tema.textSecondary,
+                            fontSize: tema.fontSize(11),
+                            fontWeight: '700',
+                            textTransform: 'capitalize',
+                          }}
+                        >
+                          {st}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            );
+          }}
+        />
+      )}
+
+      {/* Pop-up de Filtros */}
+      <Modal
+        visible={modalFiltroAberto}
+        animationType="fade"
+        transparent
+        accessibilityViewIsModal
+        onRequestClose={() => setModalFiltroAberto(false)}
+      >
+        <View style={styles.modalFundo}>
+          <View
+            style={[
+              styles.modalCard,
+              {
+                backgroundColor: tema.bgSurface,
+                borderColor: bordaPadrao,
+              },
+            ]}
+          >
+            <Text style={[styles.modalTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(18) }]}>
+              Filtrar Agenda
+            </Text>
+
+            <Text style={[styles.grupoFiltroLabel, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+              Status do atendimento
+            </Text>
+            <View style={styles.opcoesWrap}>
+              {['todos', ...STATUS_DISPONIVEIS].map((st) => {
+                const ativo = filtroStatus === st;
+                return (
+                  <TouchableOpacity
+                    key={st}
+                    hitSlop={tema.hitSlopPadrao}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: ativo }}
+                    style={[
+                      styles.opcaoChipModal,
+                      {
+                        backgroundColor: ativo ? tema.accent : tema.bgElevated,
+                        borderColor: ativo ? tema.accent : bordaPadrao,
+                        minHeight: Math.max(38, tema.minTouchHeight),
+                      },
+                    ]}
+                    onPress={() => setFiltroStatus(st)}
+                  >
+                    <Text
+                      style={{
+                        color: ativo ? tema.textOnAccent : tema.textPrimary,
+                        fontWeight: '700',
+                        fontSize: tema.fontSize(12),
+                        textTransform: 'capitalize',
+                      }}
+                    >
+                      {st}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Text style={[styles.grupoFiltroLabel, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+              Profissional
+            </Text>
+            <ScrollView style={{ maxHeight: 210 }} showsVerticalScrollIndicator={false}>
+              {[
+                { id: 'todas', label: 'Todas profissionais' },
+                { id: 'sem_definir', label: 'Sem definir' },
+                ...profissionais.map((p) => ({ id: p.id, label: p.nome })),
+              ].map((opcao) => {
+                const ativo = filtroProfissional === opcao.id;
+                return (
+                  <TouchableOpacity
+                    key={opcao.id}
+                    hitSlop={tema.hitSlopPadrao}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: ativo }}
+                    style={[
+                      styles.opcaoProfBtn,
+                      {
+                        backgroundColor: ativo ? tema.bgElevated : tema.bgPrimary,
+                        borderColor: ativo ? tema.accent : bordaPadrao,
+                      },
+                    ]}
+                    onPress={() => setFiltroProfissional(opcao.id)}
+                  >
+                    <Text
+                      style={{
+                        color: ativo ? tema.accent : tema.textPrimary,
+                        fontWeight: ativo ? '700' : '600',
+                        fontSize: tema.fontSize(14),
+                      }}
+                    >
+                      {opcao.label}
+                    </Text>
+                    {ativo && (
+                      <Ionicons name="checkmark-circle" size={18} color={tema.accent} accessible={false} />
                     )}
                   </TouchableOpacity>
-                </View>
-              );
-            })}
-          </View>
-        </View>
+                );
+              })}
+            </ScrollView>
 
-        <View
-          accessible
-          accessibilityLabel={`Resumo do dia ${diaFormatadoExibicao}: ${resumoDiaSelecionado.ativos} ativos de ${resumoDiaSelecionado.total} registros, receita prevista ${formatarMoeda(resumoDiaSelecionado.faturamentoDia)}`}
-          style={[
-            styles.resumoDiaCard,
-            {
-              backgroundColor: tema.bgSurface,
-              borderColor: tema.accentBorder,
-              marginBottom: 12 + tema.espacoExtra,
-            },
-          ]}
-        >
-          <View style={{ flex: 1 }}>
-            <Text
-              style={[
-                styles.resumoDiaTitulo,
-                { color: tema.textPrimary, fontSize: tema.fontSize(15) },
-              ]}
-            >
-              {diaFormatadoExibicao}
-            </Text>
-            {!config.modoCalmo && (
-              <Text
-                style={[
-                  styles.resumoDiaSub,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                ]}
-              >
-                {resumoDiaSelecionado.ativos}{' '}
-                {resumoDiaSelecionado.ativos === 1 ? 'ativo' : 'ativos'} •{' '}
-                {resumoDiaSelecionado.total}{' '}
-                {resumoDiaSelecionado.total === 1 ? 'registro' : 'registros'}
-              </Text>
-            )}
-          </View>
-
-          <View style={{ alignItems: 'flex-end' }}>
-            {!config.modoCalmo && (
-              <Text
-                style={[
-                  styles.resumoDiaValorLabel,
-                  { color: tema.textMuted, fontSize: tema.fontSize(11) },
-                ]}
-              >
-                Receita prevista
-              </Text>
-            )}
-            <Text
-              style={[
-                styles.resumoDiaValor,
-                { color: tema.accent, fontSize: tema.fontSize(16) },
-              ]}
-            >
-              {formatarMoeda(resumoDiaSelecionado.faturamentoDia)}
-            </Text>
-          </View>
-        </View>
-
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={[
-            styles.statusFilterRow,
-            { gap: 8 + tema.espacoExtra },
-          ]}
-        >
-          {FILTROS_STATUS.map((f) => {
-            const ativo = statusFiltro === f.key;
-            return (
+            <View style={styles.modalAcoesRow}>
               <TouchableOpacity
-                key={f.key}
                 hitSlop={tema.hitSlopPadrao}
                 accessibilityRole="button"
-                accessibilityLabel={`Filtrar por status ${f.label}`}
-                accessibilityState={{ selected: ativo }}
                 style={[
-                  styles.statusChip,
-                  {
-                    minHeight: tema.minTouchHeight,
-                    justifyContent: 'center',
-                    backgroundColor: ativo ? tema.accentSoft : tema.bgElevated,
-                    borderColor: ativo ? tema.accentBorder : tema.borderSubtle,
-                  },
+                  styles.btnSecundarioModal,
+                  { backgroundColor: tema.bgElevated, minHeight: Math.max(44, tema.minTouchHeight) },
                 ]}
-                onPress={() => setStatusFiltro(f.key)}
+                onPress={() => {
+                  setFiltroStatus('todos');
+                  setFiltroProfissional('todas');
+                }}
               >
-                <Text
-                  style={[
-                    styles.statusChipTexto,
-                    {
-                      fontSize: tema.fontSize(12),
-                      color: ativo ? tema.accent : tema.textSecondary,
-                      fontWeight: ativo ? 'bold' : '600',
-                    },
-                  ]}
-                >
-                  {f.label}
+                <Text style={{ color: tema.textSecondary, fontWeight: '700', fontSize: tema.fontSize(13) }}>
+                  Resetar
                 </Text>
               </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
 
-        {carregando ? (
-          <View style={styles.centro}>
-            <ActivityIndicator size="large" color={tema.accent} />
-            <Text
-              style={[
-                styles.estadoTexto,
-                { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-              ]}
-            >
-              Sincronizando agenda do salão...
-            </Text>
-          </View>
-        ) : agendamentosFiltrados.length === 0 ? (
-          <View style={styles.centro}>
-            <Ionicons
-              name="calendar-clear-outline"
-              size={44}
-              color={tema.textMuted}
-            />
-            <Text
-              style={[
-                styles.estadoTitulo,
-                { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-              ]}
-            >
-              Nenhum atendimento encontrado
-            </Text>
-            {!config.modoCalmo && (
-              <Text
+              <TouchableOpacity
+                hitSlop={tema.hitSlopPadrao}
+                accessibilityRole="button"
                 style={[
-                  styles.estadoTexto,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(13) },
+                  styles.btnPrimarioModal,
+                  { backgroundColor: tema.accent, minHeight: Math.max(44, tema.minTouchHeight) },
                 ]}
+                onPress={() => setModalFiltroAberto(false)}
               >
-                Sem registros para {diaFormatadoExibicao} com os filtros selecionados.
+                <Text style={{ color: tema.textOnAccent, fontWeight: '700', fontSize: tema.fontSize(14) }}>
+                  Aplicar
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Pop-up de Atribuir Profissional */}
+      <Modal
+        visible={Boolean(agendamentoSelecionado)}
+        animationType="fade"
+        transparent
+        accessibilityViewIsModal
+        onRequestClose={() => setAgendamentoSelecionado(null)}
+      >
+        <View style={styles.modalFundo}>
+          <View
+            style={[
+              styles.modalCard,
+              {
+                backgroundColor: tema.bgSurface,
+                borderColor: bordaPadrao,
+              },
+            ]}
+          >
+            <Text style={[styles.modalTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(17) }]}>
+              Selecionar Profissional
+            </Text>
+            {agendamentoSelecionado && (
+              <Text style={[styles.modalSub, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+                {agendamentoSelecionado.servicoNome || agendamentoSelecionado.servico || 'Serviço'} •{' '}
+                {agendamentoSelecionado.horario || '--:--'}
               </Text>
             )}
-          </View>
-        ) : (
-          <View style={[styles.listaAgendamentos, { gap: 12 + tema.espacoExtra }]}>
-            {agendamentosFiltrados.map((item) => {
-              const statusNorm = normalizarStatus(item.status);
-              const estiloStatus = getEstiloStatus(
-                statusNorm,
-                tema,
-                config.altoContraste
-              );
-              const encerrado =
-                statusNorm === 'concluido' || statusNorm === 'cancelado';
-              const estaProcessando = processandoId === item.id;
 
-              const profId = item.idProfissional || item.profissionalId || '';
-              const nomeProf =
-                item.nomeProfissional ||
-                item.profissionalNome ||
-                mapaProfissionais.get(profId) ||
-                'Profissional';
-              const nomeCli = item.nomeCliente || item.clienteNome || 'Cliente';
-              const nomeServ = item.nomeServico || item.servicoNome || 'Serviço';
-
-              return (
-                <View
-                  key={item.id}
+            {salvandoProfissional ? (
+              <ActivityIndicator color={tema.accent} style={{ marginVertical: 20 }} />
+            ) : (
+              <ScrollView style={{ maxHeight: 260 }} showsVerticalScrollIndicator={false}>
+                <TouchableOpacity
+                  hitSlop={tema.hitSlopPadrao}
+                  accessibilityRole="button"
                   style={[
-                    styles.cardAgendamento,
-                    {
-                      backgroundColor:
-                        statusNorm === 'cancelado' ? tema.bgDark : tema.bgSurface,
-                      borderColor: tema.borderSubtle,
-                      opacity:
-                        statusNorm === 'cancelado' && !config.altoContraste
-                          ? 0.68
-                          : 1,
-                    },
+                    styles.opcaoProfBtn,
+                    { backgroundColor: tema.bgElevated, borderColor: bordaPadrao },
                   ]}
+                  onPress={() => atribuirProfissional(null)}
                 >
-                  <View style={styles.cardTopo}>
-                    <View
+                  <Text style={{ color: tema.textSecondary, fontWeight: '600', fontSize: tema.fontSize(14) }}>
+                    Deixar sem definir
+                  </Text>
+                </TouchableOpacity>
+
+                {profissionais.map((prof) => {
+                  const atual =
+                    agendamentoSelecionado?.idProfissional === prof.id ||
+                    agendamentoSelecionado?.profissionalId === prof.id ||
+                    agendamentoSelecionado?.profissionalNome === prof.nome;
+
+                  return (
+                    <TouchableOpacity
+                      key={prof.id}
+                      hitSlop={tema.hitSlopPadrao}
+                      accessibilityRole="button"
                       style={[
-                        styles.horarioBadge,
+                        styles.opcaoProfBtn,
                         {
-                          backgroundColor: tema.accentSoft,
-                          borderColor: tema.accentBorder,
+                          backgroundColor: atual ? tema.bgElevated : tema.bgPrimary,
+                          borderColor: atual ? tema.accent : bordaPadrao,
                         },
                       ]}
+                      onPress={() => atribuirProfissional(prof)}
                     >
-                      <Ionicons name="time-outline" size={14} color={tema.accent} />
                       <Text
-                        style={[
-                          styles.horarioTexto,
-                          { color: tema.accent, fontSize: tema.fontSize(13) },
-                        ]}
+                        style={{
+                          color: atual ? tema.accent : tema.textPrimary,
+                          fontWeight: '700',
+                          fontSize: tema.fontSize(14),
+                        }}
                       >
-                        {item.horario || '--:--'}
+                        {prof.nome}
                       </Text>
-                    </View>
+                      {atual && (
+                        <Ionicons name="checkmark-circle" size={18} color={tema.accent} accessible={false} />
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            )}
 
-                    <View style={[styles.statusPill, estiloStatus.pill]}>
-                      <Text
-                        style={[
-                          styles.statusTexto,
-                          estiloStatus.texto,
-                          { fontSize: tema.fontSize(11) },
-                        ]}
-                      >
-                        {rotuloStatus(statusNorm)}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <Text
-                    style={[
-                      styles.clienteNome,
-                      { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                    ]}
-                  >
-                    {nomeCli}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.servicoTexto,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                    ]}
-                  >
-                    {nomeServ}
-                  </Text>
-
-                  <View style={styles.profLinha}>
-                    <Ionicons name="sparkles" size={13} color={tema.accent} />
-                    <Text
-                      style={[
-                        styles.profTexto,
-                        { color: tema.accent, fontSize: tema.fontSize(12) },
-                      ]}
-                    >
-                      {nomeProf}
-                    </Text>
-                  </View>
-
-                  <View
-                    style={[
-                      styles.cardRodape,
-                      { borderTopColor: tema.borderSubtle },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.precoTexto,
-                        { color: tema.textPrimary, fontSize: tema.fontSize(15) },
-                      ]}
-                    >
-                      {formatarMoeda(item.preco)}
-                    </Text>
-
-                    {!encerrado && (
-                      <View style={[styles.acoesRow, { gap: 8 + tema.espacoExtra }]}>
-                        <TouchableOpacity
-                          hitSlop={tema.hitSlopPadrao}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Concluir agendamento de ${nomeCli} às ${item.horario || ''}`}
-                          style={[
-                            styles.botaoCheck,
-                            {
-                              backgroundColor: tema.accent,
-                              minWidth: tema.minTouchHeight,
-                              minHeight: tema.minTouchHeight,
-                            },
-                          ]}
-                          onPress={() => confirmarAlteracaoStatus(item, 'concluido')}
-                          disabled={estaProcessando}
-                        >
-                          {estaProcessando ? (
-                            <ActivityIndicator
-                              size="small"
-                              color={tema.textOnAccent}
-                            />
-                          ) : (
-                            <Ionicons
-                              name="checkmark"
-                              size={18}
-                              color={tema.textOnAccent}
-                            />
-                          )}
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          hitSlop={tema.hitSlopPadrao}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Cancelar agendamento de ${nomeCli} às ${item.horario || ''}`}
-                          style={[
-                            styles.botaoCancelar,
-                            {
-                              backgroundColor: tema.dangerSoft,
-                              borderColor: config.altoContraste
-                                ? tema.danger
-                                : 'rgba(255, 123, 123, 0.35)',
-                              minWidth: tema.minTouchHeight,
-                              minHeight: tema.minTouchHeight,
-                            },
-                          ]}
-                          onPress={() => confirmarAlteracaoStatus(item, 'cancelado')}
-                          disabled={estaProcessando}
-                        >
-                          <Ionicons name="close" size={18} color={tema.danger} />
-                        </TouchableOpacity>
-                      </View>
-                    )}
-                  </View>
-                </View>
-              );
-            })}
+            <TouchableOpacity
+              hitSlop={tema.hitSlopPadrao}
+              accessibilityRole="button"
+              style={[
+                styles.fecharModalBtn,
+                { backgroundColor: tema.bgElevated, minHeight: Math.max(44, tema.minTouchHeight) },
+              ]}
+              onPress={() => setAgendamentoSelecionado(null)}
+            >
+              <Text style={{ color: tema.textPrimary, fontWeight: '700', fontSize: tema.fontSize(14) }}>
+                Fechar
+              </Text>
+            </TouchableOpacity>
           </View>
-        )}
-      </ScrollView>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  topBar: {
+  tela: { flex: 1, paddingHorizontal: 18 },
+  header: { flexDirection: 'row', alignItems: 'center', marginTop: 12, marginBottom: 10 },
+  menuButton: { justifyContent: 'center', alignItems: 'center', backgroundColor: 'transparent' },
+  headerTextos: { flex: 1, marginLeft: 10 },
+  tituloTopo: { fontWeight: 'bold', letterSpacing: 0.3 },
+  subtituloTopo: { marginTop: 2 },
+  filtroTriggerBtn: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-  },
-  topTitle: {
-    fontWeight: 'bold',
-  },
-  iconButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  hojePill: {
-    borderWidth: 1,
+    gap: 6,
     paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 10,
-  },
-  hojePillTexto: {
-    fontWeight: 'bold',
-  },
-  content: {
-    padding: 20,
-  },
-  secaoLabel: {
-    fontWeight: 'bold',
-    textTransform: 'uppercase',
-    letterSpacing: 0.6,
-    marginBottom: 8,
-  },
-  chipsRow: {
-    paddingBottom: 14,
-  },
-  chipProf: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
-    borderWidth: 1,
-  },
-  chipProfTexto: {
-    fontWeight: '600',
-  },
-  calendarioCard: {
-    borderRadius: 16,
-    padding: 14,
-    borderWidth: 1,
-  },
-  calendarioHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginBottom: 12,
-  },
-  calendarioMesTitulo: {
-    fontWeight: 'bold',
-  },
-  botaoMes: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  calendarioLinha: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-  },
-  celulaCalendario: {
-    width: `${100 / 7}%`,
-    padding: 2,
-    alignItems: 'center',
-  },
-  cabecalhoSemana: {
-    fontWeight: '700',
-    paddingBottom: 6,
-  },
-  cardDia: {
-    width: '100%',
-    aspectRatio: 1,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-  },
-  diaNumeroTexto: {
-    fontWeight: '700',
-  },
-  pontoEvento: {
-    width: 5,
-    height: 5,
-    borderRadius: 3,
-    marginTop: 2,
-  },
-  resumoDiaCard: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-  },
-  resumoDiaTitulo: {
-    fontWeight: 'bold',
-  },
-  resumoDiaSub: {
-    marginTop: 2,
-  },
-  resumoDiaValorLabel: {},
-  resumoDiaValor: {
-    fontWeight: 'bold',
-    marginTop: 2,
-  },
-  statusFilterRow: {
-    paddingBottom: 14,
-  },
-  statusChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
     borderRadius: 12,
     borderWidth: 1,
   },
-  statusChipTexto: {
-    fontWeight: '600',
+  filtroPonto: { width: 7, height: 7, borderRadius: 4 },
+  resumoFiltrosRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 10,
+    paddingHorizontal: 4,
   },
-  listaAgendamentos: {},
-  cardAgendamento: {
-    borderRadius: 16,
-    padding: 16,
+  resumoFiltrosTxt: { flex: 1 },
+  lista: {},
+  vazioBox: {
+    padding: 28,
+    borderRadius: 18,
     borderWidth: 1,
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 20,
+  },
+  vazioTexto: { textAlign: 'center' },
+  card: {
+    padding: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    gap: 10,
   },
   cardTopo: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: 10,
+    gap: 10,
   },
-  horarioBadge: {
+  horarioBox: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    minWidth: 64,
+  },
+  horarioTxt: { fontWeight: 'bold' },
+  dataTxt: { marginTop: 2 },
+  infoPrincipal: { flex: 1 },
+  cardTitulo: { fontWeight: '700' },
+  cardCliente: { marginTop: 3 },
+  valorColuna: { alignItems: 'flex-end', gap: 4 },
+  valorTxt: { fontWeight: '700' },
+  statusBadge: {
     flexDirection: 'row',
     alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  profRowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
+  profRowTexto: { flex: 1, fontWeight: '600' },
+  acoesStatus: {
+    flexDirection: 'row',
     gap: 6,
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
   },
-  horarioTexto: {
-    fontWeight: 'bold',
-  },
-  statusPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
+  statusBtn: {
+    flex: 1,
+    paddingHorizontal: 4,
     borderRadius: 10,
     borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  statusTexto: {
-    fontWeight: 'bold',
+  modalFundo: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    justifyContent: 'center',
+    padding: 20,
   },
-  clienteNome: {
-    fontWeight: 'bold',
-    marginBottom: 3,
+  modalCard: {
+    padding: 20,
+    borderRadius: 20,
+    borderWidth: 1,
   },
-  servicoTexto: {
+  modalTitulo: { fontWeight: 'bold', textAlign: 'center' },
+  modalSub: { textAlign: 'center', marginTop: 4, marginBottom: 14 },
+  grupoFiltroLabel: { fontWeight: '700', marginTop: 10, marginBottom: 8 },
+  opcoesWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  opcaoChipModal: {
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  opcaoProfBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 13,
+    borderRadius: 12,
+    borderWidth: 1,
     marginBottom: 8,
   },
-  profLinha: {
+  modalAcoesRow: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginBottom: 12,
+    gap: 10,
+    marginTop: 14,
   },
-  profTexto: {
-    fontWeight: '600',
-  },
-  cardRodape: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingTop: 10,
-    borderTopWidth: 1,
-  },
-  precoTexto: {
-    fontWeight: 'bold',
-  },
-  acoesRow: {
-    flexDirection: 'row',
-  },
-  botaoCheck: {
-    width: 34,
-    height: 34,
+  btnSecundarioModal: {
+    flex: 1,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  botaoCancelar: {
-    width: 34,
-    height: 34,
+  btnPrimarioModal: {
+    flex: 2,
     borderRadius: 12,
-    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  centro: {
-    paddingVertical: 44,
+  fecharModalBtn: {
+    marginTop: 8,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-  },
-  estadoTitulo: {
-    fontWeight: 'bold',
-  },
-  estadoTexto: {
-    textAlign: 'center',
   },
 });

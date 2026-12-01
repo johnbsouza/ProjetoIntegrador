@@ -22,12 +22,12 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
 const HORARIOS_PADRAO = ['09:00', '10:30', '13:00', '14:30', '16:00', '17:30'];
 const DIAS_SEMANA = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+const MARCA_DIA_INTEIRO = 'DIA_INTEIRO';
 
 function gerarProximosDias(quantidade = 14) {
   const dias = [];
@@ -73,6 +73,8 @@ export default function AgendarServicoScreen() {
   const [diaSelecionado, setDiaSelecionado] = useState(null);
   const [horarioSelecionado, setHorarioSelecionado] = useState(null);
   const [horariosOcupados, setHorariosOcupados] = useState([]);
+  const [horariosBloqueados, setHorariosBloqueados] = useState([]);
+  const [diaBloqueadoInteiro, setDiaBloqueadoInteiro] = useState(false);
 
   const [modalVisivel, setModalVisivel] = useState(false);
   const [carregandoDados, setCarregandoDados] = useState(true);
@@ -83,7 +85,7 @@ export default function AgendarServicoScreen() {
     async function carregarDadosIniciais() {
       setCarregandoDados(true);
       try {
-        let listaServicos = [];
+        const listaServicos = [];
         if (idsArray.length > 0) {
           const qServicos = query(collection(db, 'servicos'), where(documentId(), 'in', idsArray));
           const snapServicos = await getDocs(qServicos);
@@ -111,7 +113,7 @@ export default function AgendarServicoScreen() {
   }, [idsArray]);
 
   async function buscarHorariosOcupados(profId, dataIso) {
-    if (!profId || !dataIso) return;
+    if (!profId || !dataIso) return { ocupados: [], bloqueados: [], diaInteiro: false };
     setCarregandoHorarios(true);
     try {
       const qAgendamentos = query(
@@ -120,20 +122,45 @@ export default function AgendarServicoScreen() {
         where('dataAgendamento', '==', dataIso)
       );
 
-      const snapshot = await getDocs(qAgendamentos);
-      const ocupados = [];
+      const qBloqueios = query(
+        collection(db, 'bloqueios_profissional'),
+        where('idProfissional', '==', profId),
+        where('data', '==', dataIso)
+      );
 
-      snapshot.forEach((docSnap) => {
+      const [snapshotAgend, snapshotBloq] = await Promise.all([
+        getDocs(qAgendamentos),
+        getDocs(qBloqueios),
+      ]);
+
+      const ocupados = [];
+      snapshotAgend.forEach((docSnap) => {
         const dados = docSnap.data();
         if (dados.status !== 'Cancelado' && dados.horario) {
           ocupados.push(dados.horario);
         }
       });
 
+      const bloqueados = [];
+      let diaInteiro = false;
+      snapshotBloq.forEach((docSnap) => {
+        const dados = docSnap.data();
+        if (dados.horario === MARCA_DIA_INTEIRO || dados.diaInteiro === true) {
+          diaInteiro = true;
+        } else if (dados.horario) {
+          bloqueados.push(dados.horario);
+        }
+      });
+
       setHorariosOcupados(ocupados);
+      setHorariosBloqueados(bloqueados);
+      setDiaBloqueadoInteiro(diaInteiro);
+
+      return { ocupados, bloqueados, diaInteiro };
     } catch (error) {
       console.error('Erro ao buscar horários ocupados:', error);
       Alert.alert('Erro', 'Não foi possível verificar a disponibilidade dos horários.');
+      return { ocupados: [], bloqueados: [], diaInteiro: false };
     } finally {
       setCarregandoHorarios(false);
     }
@@ -144,6 +171,8 @@ export default function AgendarServicoScreen() {
     setDiaSelecionado(null);
     setHorarioSelecionado(null);
     setHorariosOcupados([]);
+    setHorariosBloqueados([]);
+    setDiaBloqueadoInteiro(false);
   }
 
   async function abrirModalDoDia(diaObj) {
@@ -162,7 +191,9 @@ export default function AgendarServicoScreen() {
   }
 
   function selecionarHorarioNoModal(horario) {
-    if (horariosOcupados.includes(horario)) return;
+    if (diaBloqueadoInteiro || horariosOcupados.includes(horario) || horariosBloqueados.includes(horario)) {
+      return;
+    }
     setHorarioSelecionado(horario);
     setModalVisivel(false);
   }
@@ -187,25 +218,26 @@ export default function AgendarServicoScreen() {
 
     const usuarioAtual = auth.currentUser;
     if (!usuarioAtual) {
-      Alert.alert('Erro', 'Utilizador não autenticado.');
+      Alert.alert('Erro', 'Usuário não autenticado.');
       return;
     }
 
     setSalvando(true);
     try {
-      const qConflito = query(
-        collection(db, 'agendamentos'),
-        where('profissionalId', '==', profissionalSelecionado.id),
-        where('dataAgendamento', '==', diaSelecionado.iso),
-        where('horario', '==', horarioSelecionado)
-      );
-      const snapConflito = await getDocs(qConflito);
-      const jaReservado = snapConflito.docs.some((d) => d.data().status !== 'Cancelado');
+      const estadoAtual = await buscarHorariosOcupados(profissionalSelecionado.id, diaSelecionado.iso);
+      const indisponivel =
+        estadoAtual.diaInteiro ||
+        estadoAtual.ocupados.includes(horarioSelecionado) ||
+        estadoAtual.bloqueados.includes(horarioSelecionado);
 
-      if (jaReservado) {
-        await buscarHorariosOcupados(profissionalSelecionado.id, diaSelecionado.iso);
+      if (indisponivel) {
         setHorarioSelecionado(null);
-        Alert.alert('Horário indisponível', 'Esse horário acabou de ser reservado por outra pessoa. Escolha outro.');
+        Alert.alert(
+          'Horário indisponível',
+          estadoAtual.diaInteiro
+            ? 'Este dia foi bloqueado para a profissional escolhida. Selecione outro dia.'
+            : 'Esse horário está bloqueado ou já foi reservado. Escolha outro.'
+        );
         return;
       }
 
@@ -229,7 +261,7 @@ export default function AgendarServicoScreen() {
       });
 
       Alert.alert('Sucesso', `Agendamento confirmado para ${diaSelecionado.formatada} às ${horarioSelecionado}!`, [
-        { text: 'Ver Agendamentos', onPress: () => router.replace('/(profissional)/agenda') },
+        { text: 'Ver Agendamentos', onPress: () => router.replace('/(profissional)/index') },
       ]);
     } catch (error) {
       console.error('Erro ao confirmar agendamento:', error);
@@ -240,49 +272,11 @@ export default function AgendarServicoScreen() {
   }
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      <View
-        style={[
-          styles.topBar,
-          {
-            backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
-          },
-        ]}
-      >
-        <TouchableOpacity
-          hitSlop={tema.hitSlopPadrao}
-          accessibilityRole="button"
-          accessibilityLabel="Voltar para a tela anterior"
-          onPress={() => router.back()}
-          style={[
-            styles.backButton,
-            {
-              minWidth: tema.minTouchHeight,
-              minHeight: tema.minTouchHeight,
-              alignItems: 'center',
-              justifyContent: 'center',
-            },
-          ]}
-        >
-          <Ionicons name="arrow-back" size={24} color={tema.textPrimary} />
-        </TouchableOpacity>
-        <Text
-          accessibilityRole="header"
-          style={[
-            styles.topTitle,
-            { color: tema.textPrimary, fontSize: tema.fontSize(18) },
-          ]}
-        >
-          Concluir Agendamento
-        </Text>
-        <View style={{ width: Math.max(24, tema.minTouchHeight) }} />
-      </View>
-
+    <View style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
       <ScrollView
         contentContainerStyle={[
           styles.content,
-          { paddingBottom: 88 + tema.espacoExtra },
+          { paddingBottom: 96 + tema.espacoExtra },
         ]}
         showsVerticalScrollIndicator={false}
       >
@@ -367,8 +361,8 @@ export default function AgendarServicoScreen() {
                       borderColor: selecionado
                         ? tema.accent
                         : config.altoContraste
-                          ? tema.borderSubtle
-                          : 'rgba(255,255,255,0.05)',
+                          ? tema.accentBorder
+                          : tema.borderSubtle,
                       minHeight: tema.minTouchHeight,
                     },
                   ]}
@@ -430,8 +424,8 @@ export default function AgendarServicoScreen() {
                     borderColor: ativo
                       ? tema.accent
                       : config.altoContraste
-                        ? tema.borderSubtle
-                        : 'rgba(255,255,255,0.06)',
+                        ? tema.accentBorder
+                        : tema.borderSubtle,
                     minHeight: tema.minTouchHeight,
                     justifyContent: 'center',
                   },
@@ -610,8 +604,18 @@ export default function AgendarServicoScreen() {
               >
                 {HORARIOS_PADRAO.map((horario) => {
                   const ocupado = horariosOcupados.includes(horario);
-                  const selecionado = horarioSelecionado === horario && !ocupado;
-                  const statusTexto = ocupado ? 'Ocupado' : selecionado ? 'Selecionado' : 'Livre';
+                  const bloqueado = diaBloqueadoInteiro || horariosBloqueados.includes(horario);
+                  const indisponivel = ocupado || bloqueado;
+                  const selecionado = horarioSelecionado === horario && !indisponivel;
+                  const statusTexto = diaBloqueadoInteiro
+                    ? 'Dia bloqueado'
+                    : horariosBloqueados.includes(horario)
+                      ? 'Bloqueado'
+                      : ocupado
+                        ? 'Ocupado'
+                        : selecionado
+                          ? 'Selecionado'
+                          : 'Livre';
 
                   return (
                     <TouchableOpacity
@@ -619,8 +623,8 @@ export default function AgendarServicoScreen() {
                       hitSlop={tema.hitSlopPadrao}
                       accessibilityRole="button"
                       accessibilityLabel={`Horário ${horario}, ${statusTexto}`}
-                      accessibilityState={{ disabled: ocupado, selected: selecionado }}
-                      disabled={ocupado}
+                      accessibilityState={{ disabled: indisponivel, selected: selecionado }}
+                      disabled={indisponivel}
                       onPress={() => selecionarHorarioNoModal(horario)}
                       style={[
                         styles.slotHorario,
@@ -631,7 +635,7 @@ export default function AgendarServicoScreen() {
                             : tema.borderSubtle,
                           minHeight: tema.minTouchHeight,
                         },
-                        ocupado && {
+                        indisponivel && {
                           backgroundColor: tema.bgPrimary,
                           borderColor: tema.danger,
                           opacity: 0.55,
@@ -648,7 +652,7 @@ export default function AgendarServicoScreen() {
                           {
                             color: selecionado
                               ? tema.textOnAccent
-                              : ocupado
+                              : indisponivel
                                 ? tema.danger
                                 : tema.textPrimary,
                             fontSize: tema.fontSize(15),
@@ -663,7 +667,7 @@ export default function AgendarServicoScreen() {
                           {
                             color: selecionado
                               ? tema.textOnAccent
-                              : ocupado
+                              : indisponivel
                                 ? tema.danger
                                 : tema.success,
                             fontSize: tema.fontSize(11),
@@ -680,26 +684,15 @@ export default function AgendarServicoScreen() {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  topBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 16,
-    paddingBottom: 14,
-    borderBottomWidth: 1,
-  },
-  topTitle: { fontWeight: 'bold' },
-  backButton: { padding: 4 },
-  content: { padding: 20 },
+  content: { padding: 16 },
   resumoCard: {
-    padding: 18,
+    padding: 16,
     borderRadius: 14,
     borderWidth: 1,
   },
@@ -741,8 +734,8 @@ const styles = StyleSheet.create({
   resumoDataHoraTitulo: { fontWeight: 'bold' },
   resumoDataHoraSub: { marginTop: 3 },
   botaoConfirmar: {
-    paddingVertical: 16,
-    borderRadius: 12,
+    paddingVertical: 15,
+    borderRadius: 14,
     alignItems: 'center',
   },
   textoBotaoConfirmar: { fontWeight: 'bold' },

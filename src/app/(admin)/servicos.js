@@ -1,6 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
+import { useNavigation } from 'expo-router';
 import { addDoc, collection, deleteDoc, doc, onSnapshot, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import {
@@ -20,7 +19,7 @@ import { db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
 export default function TelaServicos() {
-  const router = useRouter();
+  const navigation = useNavigation();
   const { tema, config } = useAcessibilidade();
   const [servicos, setServicos] = useState([]);
   const [nome, setNome] = useState('');
@@ -52,6 +51,14 @@ export default function TelaServicos() {
     );
     return cancelar;
   }, []);
+
+  function abrirMenuLateral() {
+    if (typeof navigation.openDrawer === 'function') {
+      navigation.openDrawer();
+    } else if (typeof navigation.dispatch === 'function') {
+      navigation.dispatch({ type: 'OPEN_DRAWER' });
+    }
+  }
 
   function excluirServico(servicoId) {
     Alert.alert(
@@ -111,15 +118,15 @@ export default function TelaServicos() {
       if (id) {
         const docRef = doc(db, 'servicos', id);
         await updateDoc(docRef, {
-          nome,
+          nome: nome.trim(),
           preco: precoNumerico,
-          tempo: Number(tempo),
+          tempo: tempoNumerico,
           servicoAtualizadoEm: serverTimestamp(),
         });
         Alert.alert('Sucesso', 'Serviço atualizado com sucesso!');
       } else {
         await addDoc(collection(db, 'servicos'), {
-          nome,
+          nome: nome.trim(),
           preco: precoNumerico,
           tempo: tempoNumerico,
           servicoCriadoEm: serverTimestamp(),
@@ -136,7 +143,7 @@ export default function TelaServicos() {
   function abrirEdicao(item) {
     setId(item.id);
     setNome(item.nome);
-    setPrecoFormatado(Number(item.preco).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
+    setPrecoFormatado(Number(item.preco || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }));
     setTempo(String(item.tempo));
     setModalVisivel(true);
   }
@@ -150,107 +157,103 @@ export default function TelaServicos() {
   }
 
   return (
-    <LinearGradient
-      colors={config.altoContraste ? [tema.bgPrimary, tema.bgPrimary] : ['#1E201E', '#434643', '#1A1C1A']}
-      style={{ flex: 1 }}
-    >
-      <SafeAreaView style={estilos.tela}>
-        <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
-        <View style={estilos.header}>
-          <TouchableOpacity
-            hitSlop={tema.hitSlopPadrao}
-            accessibilityRole="button"
-            accessibilityLabel="Voltar para a tela anterior"
-            style={[
-              estilos.backButton,
-              {
-                minWidth: tema.minTouchHeight,
-                minHeight: tema.minTouchHeight,
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-            onPress={() => router.back()}
-          >
-            <Ionicons name="arrow-back" size={20} color={tema.accent} />
-          </TouchableOpacity>
-          <Text
-            accessibilityRole="header"
-            style={[
-              estilos.tituloTopo,
-              { color: tema.accent, fontSize: tema.fontSize(20) },
-            ]}
-          >
-            Catálogo de Serviços
-          </Text>
-          <TouchableOpacity
-            hitSlop={tema.hitSlopPadrao}
-            accessibilityRole="button"
-            accessibilityLabel="Adicionar novo serviço"
-            style={[
-              estilos.addButton,
-              {
-                minWidth: tema.minTouchHeight,
-                minHeight: tema.minTouchHeight,
-                backgroundColor: tema.accent,
-              },
-            ]}
-            onPress={() => setModalVisivel(true)}
-          >
-            <Ionicons name="add" size={22} color={tema.textOnAccent} />
-          </TouchableOpacity>
-        </View>
+    <SafeAreaView style={[estilos.tela, { backgroundColor: tema.bgPrimary }]}>
+      <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
 
-        {carregando ? (
-          <ActivityIndicator
-            color={tema.accent}
-            accessibilityLabel="Carregando catálogo de serviços"
-            style={{ marginTop: 40 }}
-          />
-        ) : (
-          <FlatList
-            data={servicos}
-            keyExtractor={(item) => item.id}
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={[
-              estilos.lista,
-              { paddingBottom: 88 + tema.espacoExtra, gap: 12 + tema.espacoExtra },
-            ]}
-            ListEmptyComponent={
-              <View style={estilos.vazioBox}>
-                <Ionicons name="sparkles-outline" size={40} color={tema.textMuted} accessible={false} />
-                <Text
-                  style={[
-                    estilos.vazioTexto,
-                    { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-                  ]}
-                >
-                  Nenhum serviço cadastrado no catálogo.
-                </Text>
-              </View>
-            }
-            renderItem={({ item }) => {
-              const duracaoTexto = converterMinutosParaHoras(item.tempo);
-              const precoTexto = `R$ ${Number(item.preco).toFixed(2).replace('.', ',')}`;
-              return (
-                <View
-                  style={[
-                    estilos.card,
-                    {
-                      backgroundColor: tema.bgSurface,
-                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                    },
-                  ]}
-                >
-                  <View style={{ flex: 1, marginRight: 8 }}>
-                    <Text
-                      style={[
-                        estilos.cardTitulo,
-                        { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                      ]}
-                    >
-                      {item.nome}
-                    </Text>
+      <View style={estilos.header}>
+        <TouchableOpacity
+          hitSlop={tema.hitSlopPadrao}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir menu lateral"
+          style={[
+            estilos.menuButton,
+            {
+              minWidth: tema.minTouchHeight,
+              minHeight: tema.minTouchHeight,
+            },
+          ]}
+          onPress={abrirMenuLateral}
+        >
+          <Ionicons name="menu" size={24} color={tema.accent} accessible={false} />
+        </TouchableOpacity>
+        <Text
+          accessibilityRole="header"
+          style={[
+            estilos.tituloTopo,
+            { color: tema.textPrimary, fontSize: tema.fontSize(20) },
+          ]}
+        >
+          Catálogo de Serviços
+        </Text>
+        <TouchableOpacity
+          hitSlop={tema.hitSlopPadrao}
+          accessibilityRole="button"
+          accessibilityLabel="Adicionar novo serviço"
+          style={[
+            estilos.addButton,
+            {
+              minWidth: tema.minTouchHeight,
+              minHeight: tema.minTouchHeight,
+              backgroundColor: tema.accent,
+            },
+          ]}
+          onPress={() => setModalVisivel(true)}
+        >
+          <Ionicons name="add" size={22} color={tema.textOnAccent} accessible={false} />
+        </TouchableOpacity>
+      </View>
+
+      {carregando ? (
+        <ActivityIndicator
+          color={tema.accent}
+          accessibilityLabel="Carregando catálogo de serviços"
+          style={{ marginTop: 40 }}
+        />
+      ) : (
+        <FlatList
+          data={servicos}
+          keyExtractor={(item) => item.id}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            estilos.lista,
+            { paddingBottom: 88 + tema.espacoExtra, gap: 12 + tema.espacoExtra },
+          ]}
+          ListEmptyComponent={
+            <View style={estilos.vazioBox}>
+              <Ionicons name="sparkles-outline" size={40} color={tema.textMuted} accessible={false} />
+              <Text
+                style={[
+                  estilos.vazioTexto,
+                  { color: tema.textSecondary, fontSize: tema.fontSize(14) },
+                ]}
+              >
+                Nenhum serviço cadastrado no catálogo.
+              </Text>
+            </View>
+          }
+          renderItem={({ item }) => {
+            const duracaoTexto = converterMinutosParaHoras(item.tempo);
+            const precoTexto = `R$ ${Number(item.preco || 0).toFixed(2).replace('.', ',')}`;
+            return (
+              <View
+                style={[
+                  estilos.card,
+                  {
+                    backgroundColor: tema.bgSurface,
+                    borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                  },
+                ]}
+              >
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <Text
+                    style={[
+                      estilos.cardTitulo,
+                      { color: tema.textPrimary, fontSize: tema.fontSize(16) },
+                    ]}
+                  >
+                    {item.nome}
+                  </Text>
+                  {!config.modoCalmo && (
                     <Text
                       style={[
                         estilos.cardSub,
@@ -259,220 +262,223 @@ export default function TelaServicos() {
                     >
                       Duração: {duracaoTexto}
                     </Text>
-                  </View>
-                  <View style={{ alignItems: 'flex-end', marginRight: 10 }}>
-                    <Text
-                      style={[
-                        estilos.cardValor,
-                        { color: tema.accent, fontSize: tema.fontSize(16) },
-                      ]}
-                    >
-                      {precoTexto}
-                    </Text>
-                  </View>
-
-                  <TouchableOpacity
-                    hitSlop={tema.hitSlopPadrao}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Editar serviço ${item.nome}`}
-                    onPress={() => abrirEdicao(item)}
-                    style={[
-                      estilos.acaoBtn,
-                      {
-                        minWidth: tema.minTouchHeight,
-                        minHeight: tema.minTouchHeight,
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                      },
-                    ]}
-                  >
-                    <Ionicons name="create-outline" size={18} color={tema.accent} />
-                  </TouchableOpacity>
-
-                  <TouchableOpacity
-                    hitSlop={tema.hitSlopPadrao}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Excluir serviço ${item.nome}`}
-                    onPress={() => excluirServico(item.id)}
-                    style={[
-                      estilos.acaoBtn,
-                      {
-                        minWidth: tema.minTouchHeight,
-                        minHeight: tema.minTouchHeight,
-                        justifyContent: 'center',
-                        alignItems: 'center',
-                      },
-                    ]}
-                  >
-                    <Ionicons name="trash-outline" size={18} color={tema.danger} />
-                  </TouchableOpacity>
+                  )}
                 </View>
-              );
-            }}
-          />
-        )}
+                <View style={{ alignItems: 'flex-end', marginRight: 8 }}>
+                  <Text
+                    style={[
+                      estilos.cardValor,
+                      { color: tema.accent, fontSize: tema.fontSize(16) },
+                    ]}
+                  >
+                    {precoTexto}
+                  </Text>
+                </View>
 
-        <Modal
-          visible={modalVisivel}
-          animationType="slide"
-          transparent
-          accessibilityViewIsModal
-          onRequestClose={fecharModal}
-        >
-          <View style={estilos.modalFundo}>
-            <View
-              style={[
-                estilos.modalCard,
-                {
-                  backgroundColor: tema.bgSurface,
-                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                },
-              ]}
-            >
-              <Text
-                accessibilityRole="header"
-                style={[
-                  estilos.modalTitulo,
-                  { color: tema.accent, fontSize: tema.fontSize(20) },
-                ]}
-              >
-                {id ? 'Editar Serviço' : 'Novo Serviço'}
-              </Text>
-
-              <TextInput
-                accessibilityLabel="Nome do Serviço"
-                style={[
-                  estilos.input,
-                  {
-                    backgroundColor: tema.bgElevated,
-                    color: tema.textPrimary,
-                    fontSize: tema.fontSize(15),
-                    borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                    minHeight: tema.minTouchHeight,
-                  },
-                ]}
-                placeholder="Nome do Serviço"
-                placeholderTextColor={tema.textMuted}
-                maxLength={40}
-                value={nome}
-                onChangeText={setNome}
-              />
-
-              <TextInput
-                accessibilityLabel="Preço do Serviço em Reais"
-                style={[
-                  estilos.input,
-                  {
-                    backgroundColor: tema.bgElevated,
-                    color: tema.textPrimary,
-                    fontSize: tema.fontSize(15),
-                    borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                    minHeight: tema.minTouchHeight,
-                  },
-                ]}
-                placeholder="Preço (R$)"
-                placeholderTextColor={tema.textMuted}
-                keyboardType="numeric"
-                value={precoFormatado}
-                onChangeText={(text) => setPrecoFormatado(formatarMoeda(text))}
-              />
-
-              <TextInput
-                accessibilityLabel="Tempo de duração em minutos"
-                style={[
-                  estilos.input,
-                  {
-                    backgroundColor: tema.bgElevated,
-                    color: tema.textPrimary,
-                    fontSize: tema.fontSize(15),
-                    borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                    minHeight: tema.minTouchHeight,
-                  },
-                ]}
-                placeholder="Tempo em minutos (ex: 90)"
-                placeholderTextColor={tema.textMuted}
-                keyboardType="numeric"
-                value={tempo}
-                onChangeText={setTempo}
-              />
-
-              <View style={[estilos.modalBotoes, { gap: 10 + tema.espacoExtra }]}>
                 <TouchableOpacity
                   hitSlop={tema.hitSlopPadrao}
                   accessibilityRole="button"
-                  accessibilityLabel="Cancelar operação"
+                  accessibilityLabel={`Editar serviço ${item.nome}`}
+                  onPress={() => abrirEdicao(item)}
                   style={[
-                    estilos.botaoCancelar,
+                    estilos.acaoBtn,
                     {
+                      minWidth: tema.minTouchHeight,
+                      minHeight: tema.minTouchHeight,
                       backgroundColor: tema.bgElevated,
-                      borderColor: config.altoContraste ? tema.borderSubtle : 'transparent',
-                      borderWidth: config.altoContraste ? 1 : 0,
-                      minHeight: tema.minTouchHeight,
+                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                      borderWidth: 1,
                       justifyContent: 'center',
+                      alignItems: 'center',
                     },
                   ]}
-                  onPress={fecharModal}
                 >
-                  <Text
-                    style={[
-                      estilos.textoBotaoCancelar,
-                      { color: tema.textPrimary, fontSize: tema.fontSize(14) },
-                    ]}
-                  >
-                    Cancelar
-                  </Text>
+                  <Ionicons name="create-outline" size={18} color={tema.accent} accessible={false} />
                 </TouchableOpacity>
+
                 <TouchableOpacity
                   hitSlop={tema.hitSlopPadrao}
                   accessibilityRole="button"
-                  accessibilityLabel="Salvar serviço"
+                  accessibilityLabel={`Excluir serviço ${item.nome}`}
+                  onPress={() => excluirServico(item.id)}
                   style={[
-                    estilos.botaoSalvarModal,
+                    estilos.acaoBtn,
                     {
-                      backgroundColor: tema.accent,
+                      minWidth: tema.minTouchHeight,
                       minHeight: tema.minTouchHeight,
+                      backgroundColor: tema.dangerSoft,
+                      borderColor: tema.danger,
+                      borderWidth: 1,
                       justifyContent: 'center',
+                      alignItems: 'center',
                     },
                   ]}
-                  onPress={salvarEatualizarServico}
                 >
-                  <Text
-                    style={[
-                      estilos.textoBotaoSalvar,
-                      { color: tema.textOnAccent, fontSize: tema.fontSize(14) },
-                    ]}
-                  >
-                    Salvar
-                  </Text>
+                  <Ionicons name="trash-outline" size={18} color={tema.danger} accessible={false} />
                 </TouchableOpacity>
               </View>
+            );
+          }}
+        />
+      )}
+
+      <Modal
+        visible={modalVisivel}
+        animationType="slide"
+        transparent
+        accessibilityViewIsModal
+        onRequestClose={fecharModal}
+      >
+        <View style={estilos.modalFundo}>
+          <View
+            style={[
+              estilos.modalCard,
+              {
+                backgroundColor: tema.bgSurface,
+                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+              },
+            ]}
+          >
+            <Text
+              accessibilityRole="header"
+              style={[
+                estilos.modalTitulo,
+                { color: tema.accent, fontSize: tema.fontSize(20) },
+              ]}
+            >
+              {id ? 'Editar Serviço' : 'Novo Serviço'}
+            </Text>
+
+            <TextInput
+              accessibilityLabel="Nome do Serviço"
+              style={[
+                estilos.input,
+                {
+                  backgroundColor: tema.bgElevated,
+                  color: tema.textPrimary,
+                  fontSize: tema.fontSize(15),
+                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                  minHeight: tema.minTouchHeight,
+                },
+              ]}
+              placeholder="Nome do Serviço"
+              placeholderTextColor={tema.textMuted}
+              maxLength={40}
+              value={nome}
+              onChangeText={setNome}
+            />
+
+            <TextInput
+              accessibilityLabel="Preço do Serviço em Reais"
+              style={[
+                estilos.input,
+                {
+                  backgroundColor: tema.bgElevated,
+                  color: tema.textPrimary,
+                  fontSize: tema.fontSize(15),
+                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                  minHeight: tema.minTouchHeight,
+                },
+              ]}
+              placeholder="Preço (R$)"
+              placeholderTextColor={tema.textMuted}
+              keyboardType="numeric"
+              value={precoFormatado}
+              onChangeText={(text) => setPrecoFormatado(formatarMoeda(text))}
+            />
+
+            <TextInput
+              accessibilityLabel="Tempo de duração em minutos"
+              style={[
+                estilos.input,
+                {
+                  backgroundColor: tema.bgElevated,
+                  color: tema.textPrimary,
+                  fontSize: tema.fontSize(15),
+                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                  minHeight: tema.minTouchHeight,
+                },
+              ]}
+              placeholder="Tempo em minutos (ex: 90)"
+              placeholderTextColor={tema.textMuted}
+              keyboardType="numeric"
+              value={tempo}
+              onChangeText={setTempo}
+            />
+
+            <View style={[estilos.modalBotoes, { gap: 10 + tema.espacoExtra }]}>
+              <TouchableOpacity
+                hitSlop={tema.hitSlopPadrao}
+                accessibilityRole="button"
+                accessibilityLabel="Cancelar operação"
+                style={[
+                  estilos.botaoCancelar,
+                  {
+                    backgroundColor: tema.bgElevated,
+                    borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                    borderWidth: 1,
+                    minHeight: tema.minTouchHeight,
+                    justifyContent: 'center',
+                  },
+                ]}
+                onPress={fecharModal}
+              >
+                <Text
+                  style={[
+                    estilos.textoBotaoCancelar,
+                    { color: tema.textPrimary, fontSize: tema.fontSize(14) },
+                  ]}
+                >
+                  Cancelar
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                hitSlop={tema.hitSlopPadrao}
+                accessibilityRole="button"
+                accessibilityLabel="Salvar serviço"
+                style={[
+                  estilos.botaoSalvarModal,
+                  {
+                    backgroundColor: tema.accent,
+                    minHeight: tema.minTouchHeight,
+                    justifyContent: 'center',
+                  },
+                ]}
+                onPress={salvarEatualizarServico}
+              >
+                <Text
+                  style={[
+                    estilos.textoBotaoSalvar,
+                    { color: tema.textOnAccent, fontSize: tema.fontSize(14) },
+                  ]}
+                >
+                  Salvar
+                </Text>
+              </TouchableOpacity>
             </View>
           </View>
-        </Modal>
-      </SafeAreaView>
-    </LinearGradient>
+        </View>
+      </Modal>
+    </SafeAreaView>
   );
 }
 
 const estilos = StyleSheet.create({
   tela: { flex: 1, paddingHorizontal: 20 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: 15 },
-  backButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  menuButton: {
     justifyContent: 'center',
     alignItems: 'center',
-    borderWidth: 1,
+    backgroundColor: 'transparent',
   },
   addButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  tituloTopo: { fontWeight: 'bold', letterSpacing: 0.5 },
+  tituloTopo: { fontWeight: 'bold', letterSpacing: 0.4, flex: 1, marginLeft: 12 },
   lista: {},
   vazioBox: {
     paddingVertical: 48,
@@ -487,17 +493,18 @@ const estilos = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     padding: 16,
-    borderRadius: 18,
+    borderRadius: 16,
     borderWidth: 1,
+    gap: 6,
   },
   cardTitulo: { fontWeight: 'bold' },
   cardSub: { marginTop: 4 },
   cardValor: { fontWeight: 'bold' },
-  acaoBtn: { padding: 8 },
-  modalFundo: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.7)', justifyContent: 'center', padding: 20 },
+  acaoBtn: { padding: 8, borderRadius: 12 },
+  modalFundo: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.72)', justifyContent: 'center', padding: 20 },
   modalCard: {
     padding: 22,
-    borderRadius: 22,
+    borderRadius: 20,
     borderWidth: 1,
   },
   modalTitulo: { fontWeight: 'bold', marginBottom: 20, textAlign: 'center' },

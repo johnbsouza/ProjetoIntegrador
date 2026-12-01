@@ -2,59 +2,63 @@ import { useRouter } from 'expo-router';
 import { onAuthStateChanged, signInWithEmailAndPassword } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Alert, Image, StatusBar, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import BotaoAcessibilidade from '../components/BotaoAcessibilidade';
 import { auth, db } from '../config/firebase';
+import { useAcessibilidade } from '../context/AcessibilidadeContext';
 
 export default function LoginTela() {
   const router = useRouter();
+  const { width, height } = useWindowDimensions();
+  const { tema } = useAcessibilidade();
+
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
   const [carregando, setCarregando] = useState(false);
   const [verificandoSessao, setVerificandoSessao] = useState(true);
 
-  // 1. Verifica se já existe um utilizador autenticado ao abrir o app
+  const bgDark = tema?.bgDark || '#272A27';
+  const accent = tema?.accent || '#FF98B9';
+
+  const isTelaCompacta = height < 700 || width < 360;
+  const logoSize = Math.min(Math.max(width * 0.34, 108), isTelaCompacta ? 116 : 140);
+  const cardMaxWidth = Math.min(width - 40, 440);
+  const horizontalPadding = width < 360 ? 18 : 24;
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        await redirecionarPorNivelAcesso(user.uid);
-      } else {
+      if (!user) {
         setVerificandoSessao(false);
+        setCarregando(false);
       }
     });
 
     return () => unsubscribe();
   }, []);
 
-  // 2. Procura o perfil do utilizador no Firestore e redireciona para a rota correspondente
-  async function redirecionarPorNivelAcesso(uid) {
+  async function validarPerfilExistente(uid) {
     try {
-      const userDoc = await getDoc(doc(db, 'usuarios', uid));
-
-      if (userDoc.exists()) {
-        const nivelAcesso = userDoc.data().nivelAcesso;
-
-        if (nivelAcesso === 'admin') {
-          router.replace('/(admin)');
-        } else if (nivelAcesso === 'profissional') {
-          router.replace('/(profissional)');
-        } else {
-          router.replace('/(cliente)');
-        }
-      } else {
-        router.replace('/(cliente)');
-      }
+      await getDoc(doc(db, 'usuarios', uid));
     } catch (error) {
       console.error('Erro ao buscar perfil do utilizador:', error);
-      Alert.alert('Erro', 'Não foi possível carregar as permissões do seu perfil.');
-    } finally {
-      setVerificandoSessao(false);
-      setCarregando(false);
     }
   }
 
-  // 3. Executa o login com E-mail e Senha no Firebase
   async function handleLogin() {
     if (!email.trim() || !senha.trim()) {
       Alert.alert('Campos Obrigatórios', 'Por favor, preencha o e-mail e a palavra-passe.');
@@ -64,7 +68,7 @@ export default function LoginTela() {
     setCarregando(true);
     try {
       const userCredential = await signInWithEmailAndPassword(auth, email.trim(), senha);
-      await redirecionarPorNivelAcesso(userCredential.user.uid);
+      await validarPerfilExistente(userCredential.user.uid);
     } catch (error) {
       console.error('Erro no login:', error);
       let mensagem = 'Falha ao realizar login. Verifique as suas credenciais.';
@@ -86,77 +90,148 @@ export default function LoginTela() {
 
   if (verificandoSessao) {
     return (
-      <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color="#FF98B9" />
+      <View style={[styles.loadingContainer, { backgroundColor: bgDark }]}>
+        <ActivityIndicator size="large" color={accent} />
         <Text style={styles.loadingText}>A carregar Lirium Esmalteria...</Text>
       </View>
     );
   }
 
   return (
-    <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#272A27" />
+    <SafeAreaView style={[styles.container, { backgroundColor: bgDark }]} edges={['top', 'bottom']}>
+      <StatusBar barStyle="light-content" backgroundColor={bgDark} />
 
-      <View style={styles.content}>
-        {/* LOGO E TÍTULOS DA MARCA */}
-        <View style={styles.headerContainer}>
-          <View style={styles.logoCircleGlow}>
-            <Image
-              source={require('../../assets/images/logo.png')}
-              style={styles.logoImage}
-              resizeMode="cover"
-            />
-          </View>
-
-          <Text style={styles.brandTitle}>L I R I U M</Text>
-          <Text style={styles.brandSubtitle}>ESMALTERIA</Text>
-        </View>
-
-        {/* CARD CENTRALIZADO COM FORMULÁRIO */}
-        <View style={styles.cardContainer}>
-          <TextInput
-            style={styles.input}
-            placeholder="E-mail"
-            placeholderTextColor="rgba(255, 255, 255, 0.4)"
-            value={email}
-            onChangeText={setEmail}
-            keyboardType="email-address"
-            autoCapitalize="none"
-          />
-
-          <TextInput
-            style={styles.input}
-            placeholder="Palavra-passe"
-            placeholderTextColor="rgba(255, 255, 255, 0.4)"
-            secureTextEntry
-            value={senha}
-            onChangeText={setSenha}
-          />
-
-          <TouchableOpacity
-            style={[styles.loginButton, carregando && { opacity: 0.7 }]}
-            onPress={handleLogin}
-            disabled={carregando}
+      <KeyboardAvoidingView
+        style={styles.keyboardContainer}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      >
+        <ScrollView
+          contentContainerStyle={[
+            styles.scrollContent,
+            {
+              paddingHorizontal: horizontalPadding,
+              paddingVertical: isTelaCompacta ? 16 : 28,
+            },
+          ]}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          {/* LOGO E TÍTULOS DA MARCA */}
+          <View
+            style={[
+              styles.headerContainer,
+              { marginBottom: isTelaCompacta ? 18 : 28 },
+            ]}
           >
-            {carregando ? (
-              <ActivityIndicator color="#1E201E" />
-            ) : (
-              <Text style={styles.loginButtonText}>Entrar</Text>
-            )}
-          </TouchableOpacity>
+            <View
+              style={[
+                styles.logoCircleGlow,
+                {
+                  width: logoSize,
+                  height: logoSize,
+                  borderRadius: logoSize / 2,
+                  borderColor: accent,
+                  shadowColor: accent,
+                  marginBottom: isTelaCompacta ? 12 : 18,
+                },
+              ]}
+            >
+              <Image
+                source={require('../../assets/images/logo.png')}
+                style={styles.logoImage}
+                resizeMode="cover"
+              />
+            </View>
 
-          {/* LINKS DE AÇÃO NO CARD */}
-          <View style={styles.linksRow}>
-            <TouchableOpacity onPress={() => router.push('/esqueci-senha')}>
-              <Text style={styles.linkText}>Esqueceu a senha?</Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity onPress={() => router.push('/cadastro')}>
-              <Text style={styles.linkTextBold}>Cadastre-se</Text>
-            </TouchableOpacity>
+            <Text
+              style={[
+                styles.brandTitle,
+                {
+                  color: accent,
+                  fontSize: isTelaCompacta ? 24 : 28,
+                  letterSpacing: width < 360 ? 4 : 6,
+                },
+              ]}
+            >
+              L I R I U M
+            </Text>
+            <Text style={styles.brandSubtitle}>ESMALTERIA</Text>
           </View>
-        </View>
-      </View>
+
+          {/* CARD CENTRALIZADO COM FORMULÁRIO */}
+          <View
+            style={[
+              styles.cardContainer,
+              {
+                width: '100%',
+                maxWidth: cardMaxWidth,
+                padding: isTelaCompacta ? 18 : 24,
+              },
+            ]}
+          >
+            <TextInput
+              style={[styles.input, isTelaCompacta && styles.inputCompact]}
+              placeholder="E-mail"
+              placeholderTextColor="rgba(255, 255, 255, 0.4)"
+              value={email}
+              onChangeText={setEmail}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="next"
+            />
+
+            <TextInput
+              style={[styles.input, isTelaCompacta && styles.inputCompact]}
+              placeholder="Palavra-passe"
+              placeholderTextColor="rgba(255, 255, 255, 0.4)"
+              secureTextEntry
+              value={senha}
+              onChangeText={setSenha}
+              returnKeyType="done"
+              onSubmitEditing={handleLogin}
+            />
+
+            <TouchableOpacity
+              style={[
+                styles.loginButton,
+                {
+                  backgroundColor: accent,
+                  shadowColor: accent,
+                  height: isTelaCompacta ? 48 : 52,
+                },
+                carregando && { opacity: 0.7 },
+              ]}
+              onPress={handleLogin}
+              disabled={carregando}
+              activeOpacity={0.85}
+            >
+              {carregando ? (
+                <ActivityIndicator color="#1E201E" />
+              ) : (
+                <Text style={styles.loginButtonText}>Entrar</Text>
+              )}
+            </TouchableOpacity>
+
+            {/* LINKS DE AÇÃO NO CARD */}
+            <View style={styles.linksRow}>
+              <TouchableOpacity
+                onPress={() => router.push('/esqueci-senha')}
+                hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+              >
+                <Text style={[styles.linkText, { color: accent }]}>Esqueceu a senha?</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => router.push('/cadastro')}
+                hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
+              >
+                <Text style={[styles.linkTextBold, { color: accent }]}>Cadastre-se</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       <BotaoAcessibilidade />
     </SafeAreaView>
@@ -168,66 +243,60 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#272A27',
   },
+  keyboardContainer: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
   loadingContainer: {
     flex: 1,
     backgroundColor: '#272A27',
     justifyContent: 'center',
     alignItems: 'center',
+    paddingHorizontal: 24,
   },
   loadingText: {
     color: '#D1D1D1',
     marginTop: 15,
     fontSize: 14,
-  },
-  content: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 25,
+    textAlign: 'center',
   },
   headerContainer: {
     alignItems: 'center',
-    marginBottom: 30,
   },
   logoCircleGlow: {
-    width: 140,
-    height: 140,
-    borderRadius: 70,
     backgroundColor: '#3D403D',
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 1.5,
-    borderColor: '#FF98B9',
-    shadowColor: '#FF98B9',
     shadowOffset: { width: 0, height: 0 },
     shadowOpacity: 0.6,
     shadowRadius: 15,
     elevation: 10,
     overflow: 'hidden',
-    marginBottom: 20,
   },
   logoImage: {
     width: '100%',
     height: '100%',
   },
   brandTitle: {
-    fontSize: 28,
-    color: '#FF98B9',
-    letterSpacing: 6,
     fontWeight: '300',
     marginBottom: 4,
+    textAlign: 'center',
   },
   brandSubtitle: {
     fontSize: 11,
     color: 'rgba(255, 255, 255, 0.6)',
     letterSpacing: 3,
     fontWeight: '400',
+    textAlign: 'center',
   },
   cardContainer: {
-    width: '100%',
     backgroundColor: '#383B38',
     borderRadius: 24,
-    padding: 24,
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.08)',
     shadowColor: '#000',
@@ -247,15 +316,17 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.05)',
   },
+  inputCompact: {
+    height: 48,
+    marginBottom: 10,
+    fontSize: 14,
+  },
   loginButton: {
-    backgroundColor: '#FF98B9',
-    height: 52,
     borderRadius: 14,
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 6,
-    marginBottom: 18,
-    shadowColor: '#FF98B9',
+    marginTop: 4,
+    marginBottom: 16,
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.3,
     shadowRadius: 8,
@@ -270,14 +341,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
     paddingHorizontal: 4,
   },
   linkText: {
-    color: '#FF98B9',
     fontSize: 13,
   },
   linkTextBold: {
-    color: '#FF98B9',
     fontSize: 13,
     fontWeight: 'bold',
   },

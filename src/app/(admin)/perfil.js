@@ -1,13 +1,14 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useFocusEffect, useRouter } from 'expo-router';
-import { signOut } from 'firebase/auth';
+import { useFocusEffect, useNavigation, useRouter } from 'expo-router';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
@@ -19,36 +20,63 @@ import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
 export default function PerfilAdminScreen() {
   const router = useRouter();
+  const navigation = useNavigation();
   const { tema, config } = useAcessibilidade();
   const [usuario, setUsuario] = useState(null);
   const [carregando, setCarregando] = useState(true);
 
-  useFocusEffect(
-    useCallback(() => {
-      carregarPerfil();
-    }, [])
-  );
-
-  async function carregarPerfil() {
+  const carregarPerfil = useCallback(async (userAtivo = auth.currentUser) => {
     setCarregando(true);
     try {
-      const user = auth.currentUser;
-      if (user) {
-        const userDoc = await getDoc(doc(db, 'usuarios', user.uid));
-        if (userDoc.exists()) {
-          setUsuario(userDoc.data());
-        } else {
-          setUsuario({
-            nome: user.displayName || 'Administrador',
-            email: user.email || '',
-            fotoPerfil: null,
-          });
-        }
+      if (!userAtivo) {
+        setUsuario({
+          nome: 'Administrador',
+          email: '',
+          fotoPerfil: null,
+        });
+        return;
+      }
+
+      const snap = await getDoc(doc(db, 'usuarios', userAtivo.uid));
+      if (snap.exists()) {
+        setUsuario(snap.data());
+      } else {
+        setUsuario({
+          nome: userAtivo.displayName || 'Administrador',
+          email: userAtivo.email || '',
+          fotoPerfil: null,
+        });
       }
     } catch (error) {
-      console.error('Erro ao buscar perfil do admin:', error);
+      console.error('Erro ao buscar perfil:', error);
+      setUsuario({
+        nome: userAtivo?.displayName || 'Administrador',
+        email: userAtivo?.email || '',
+        fotoPerfil: null,
+      });
     } finally {
       setCarregando(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      carregarPerfil(user);
+    });
+    return () => unsubscribe();
+  }, [carregarPerfil]);
+
+  useFocusEffect(
+    useCallback(() => {
+      carregarPerfil(auth.currentUser);
+    }, [carregarPerfil])
+  );
+
+  function abrirMenuLateral() {
+    if (typeof navigation.openDrawer === 'function') {
+      navigation.openDrawer();
+    } else if (typeof navigation.dispatch === 'function') {
+      navigation.dispatch({ type: 'OPEN_DRAWER' });
     }
   }
 
@@ -77,33 +105,71 @@ export default function PerfilAdminScreen() {
 
   const nomeExibicao = usuario?.nome || 'Administrador';
   const emailExibicao = usuario?.email || auth.currentUser?.email || '';
-  const inicial = usuario?.nome ? usuario.nome.charAt(0).toUpperCase() : 'A';
+  const inicial = nomeExibicao.charAt(0).toUpperCase();
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
+      <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
+
+      <View style={styles.topBar}>
+        <TouchableOpacity
+          hitSlop={tema.hitSlopPadrao}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir menu lateral"
+          style={[
+            styles.menuButton,
+            {
+              minWidth: tema.minTouchHeight,
+              minHeight: tema.minTouchHeight,
+            },
+          ]}
+          onPress={abrirMenuLateral}
+        >
+          <Ionicons name="menu" size={24} color={tema.accent} accessible={false} />
+        </TouchableOpacity>
+        <Text
+          accessibilityRole="header"
+          style={[
+            styles.tituloTopo,
+            { color: tema.textPrimary, fontSize: tema.fontSize(20) },
+          ]}
+        >
+          Meu Perfil
+        </Text>
+      </View>
+
       {carregando ? (
         <ActivityIndicator
           color={tema.accent}
-          accessibilityLabel="Carregando perfil do administrador"
+          accessibilityLabel="Carregando perfil"
           style={{ marginTop: 40 }}
         />
       ) : (
-        <>
+        <ScrollView
+          contentContainerStyle={[
+            styles.content,
+            { paddingBottom: 88 + tema.espacoExtra },
+          ]}
+          showsVerticalScrollIndicator={false}
+        >
           <View
             accessible
             accessibilityLabel={`Perfil de ${nomeExibicao}, e-mail ${emailExibicao}`}
             style={[
-              styles.header,
+              styles.profileCard,
               {
                 backgroundColor: tema.bgSurface,
-                borderBottomColor: tema.borderSubtle,
+                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
               },
             ]}
           >
             <View
               style={[
                 styles.avatarContainer,
-                { backgroundColor: tema.accent },
+                {
+                  backgroundColor: tema.accent,
+                  borderColor: tema.accentBorder,
+                },
               ]}
             >
               {usuario?.fotoPerfil ? (
@@ -116,7 +182,7 @@ export default function PerfilAdminScreen() {
                 <Text
                   style={[
                     styles.avatarText,
-                    { color: tema.textOnAccent, fontSize: tema.fontSize(32) },
+                    { color: tema.textOnAccent, fontSize: tema.fontSize(30) },
                   ]}
                 >
                   {inicial}
@@ -124,7 +190,6 @@ export default function PerfilAdminScreen() {
               )}
             </View>
             <Text
-              accessibilityRole="header"
               style={[
                 styles.userName,
                 { color: tema.textPrimary, fontSize: tema.fontSize(20) },
@@ -142,80 +207,83 @@ export default function PerfilAdminScreen() {
             </Text>
           </View>
 
-          <ScrollView
-            contentContainerStyle={[
-              styles.menuContainer,
-              { paddingBottom: 88 + tema.espacoExtra },
+          <TouchableOpacity
+            hitSlop={tema.hitSlopPadrao}
+            accessibilityRole="button"
+            accessibilityLabel="Editar Perfil"
+            style={[
+              styles.menuItem,
+              {
+                backgroundColor: tema.bgSurface,
+                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                minHeight: tema.minTouchHeight,
+                paddingVertical: 16 + tema.espacoExtra / 2,
+              },
             ]}
-            showsVerticalScrollIndicator={false}
+            onPress={() => router.push('/(admin)/editar-perfil')}
           >
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Editar Perfil"
-              style={[
-                styles.menuItem,
-                {
-                  borderBottomColor: tema.borderSubtle,
-                  minHeight: tema.minTouchHeight,
-                  paddingVertical: 18 + tema.espacoExtra / 2,
-                },
-              ]}
-              onPress={() => router.push('/(admin)/editar-perfil')}
-            >
-              <View style={styles.menuIconInfo}>
-                <Ionicons name="create-outline" size={22} color={tema.textSecondary} accessible={false} />
-                <Text
-                  style={[
-                    styles.menuText,
-                    { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                  ]}
-                >
-                  Editar Perfil
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={20} color={tema.textSecondary} accessible={false} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Sair da Conta"
-              style={[
-                styles.logoutButton,
-                {
-                  minHeight: tema.minTouchHeight,
-                  backgroundColor: tema.dangerSoft,
-                  borderColor: tema.danger,
-                  marginTop: 30 + tema.espacoExtra,
-                },
-              ]}
-              onPress={handleLogout}
-            >
-              <Ionicons name="log-out-outline" size={22} color={tema.danger} accessible={false} />
+            <View style={styles.menuIconInfo}>
+              <Ionicons name="create-outline" size={22} color={tema.accent} accessible={false} />
               <Text
                 style={[
-                  styles.logoutText,
-                  { color: tema.danger, fontSize: tema.fontSize(16) },
+                  styles.menuText,
+                  { color: tema.textPrimary, fontSize: tema.fontSize(16) },
                 ]}
               >
-                Sair da Conta
+                Editar Perfil
               </Text>
-            </TouchableOpacity>
-          </ScrollView>
-        </>
+            </View>
+            <Ionicons name="chevron-forward" size={20} color={tema.textSecondary} accessible={false} />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            hitSlop={tema.hitSlopPadrao}
+            accessibilityRole="button"
+            accessibilityLabel="Sair da Conta"
+            style={[
+              styles.logoutButton,
+              {
+                minHeight: tema.minTouchHeight,
+                backgroundColor: tema.dangerSoft,
+                borderColor: tema.danger,
+                marginTop: 20 + tema.espacoExtra,
+              },
+            ]}
+            onPress={handleLogout}
+          >
+            <Ionicons name="log-out-outline" size={22} color={tema.danger} accessible={false} />
+            <Text
+              style={[
+                styles.logoutText,
+                { color: tema.danger, fontSize: tema.fontSize(16) },
+              ]}
+            >
+              Sair da Conta
+            </Text>
+          </TouchableOpacity>
+        </ScrollView>
       )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  header: {
+  container: { flex: 1, paddingHorizontal: 20 },
+  topBar: { flexDirection: 'row', alignItems: 'center', marginVertical: 15 },
+  menuButton: {
+    justifyContent: 'center',
     alignItems: 'center',
-    paddingTop: 40,
-    paddingBottom: 25,
-    borderBottomWidth: 1,
+    backgroundColor: 'transparent',
+  },
+  tituloTopo: { fontWeight: 'bold', marginLeft: 12, letterSpacing: 0.4 },
+  content: { paddingTop: 6 },
+  profileCard: {
+    alignItems: 'center',
+    paddingVertical: 24,
+    paddingHorizontal: 20,
+    borderRadius: 16,
+    borderWidth: 1,
+    marginBottom: 16,
   },
   avatarContainer: {
     width: 80,
@@ -225,26 +293,29 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 12,
     overflow: 'hidden',
+    borderWidth: 2,
   },
   avatarImage: { width: 80, height: 80, borderRadius: 40 },
   avatarText: { fontWeight: 'bold' },
   userName: { fontWeight: 'bold', marginBottom: 4 },
   userEmail: {},
-  menuContainer: { padding: 20 },
   menuItem: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    borderBottomWidth: 1,
+    paddingHorizontal: 18,
+    borderRadius: 16,
+    borderWidth: 1,
   },
   menuIconInfo: { flexDirection: 'row', alignItems: 'center' },
-  menuText: { marginLeft: 15 },
+  menuText: { marginLeft: 14, fontWeight: '600' },
   logoutButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     paddingVertical: 15,
     paddingHorizontal: 20,
-    borderRadius: 10,
+    borderRadius: 14,
     borderWidth: 1,
   },
   logoutText: { fontWeight: 'bold', marginLeft: 10 },

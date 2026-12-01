@@ -11,7 +11,6 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
@@ -33,7 +32,7 @@ const SERVICOS_PADRAO = [
     preco: 55,
   },
   {
-    id: 'srv-esmaltação-gel',
+    id: 'srv-esmaltacao-gel',
     nome: 'Esmaltação em Gel',
     categoria: 'Unhas & Mãos',
     descricao: 'Brilho intenso de longa duração com secagem em cabine LED/UV.',
@@ -194,55 +193,19 @@ export default function ExplorarServicosScreen() {
   }
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      <View
-        style={[
-          styles.header,
-          {
-            backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
-          },
-        ]}
-      >
-        <TouchableOpacity
-          hitSlop={tema.hitSlopPadrao}
-          accessibilityRole="button"
-          accessibilityLabel="Voltar para a tela anterior"
-          onPress={() => router.back()}
-          style={[
-            styles.backBtn,
-            {
-              minWidth: tema.minTouchHeight,
-              minHeight: tema.minTouchHeight,
-            },
-          ]}
-        >
-          <Ionicons name="arrow-back" size={24} color={tema.textPrimary} accessible={false} />
-        </TouchableOpacity>
-        <View style={{ flex: 1 }}>
+    <View style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
+      <View style={styles.filtrosArea}>
+        {!config.modoCalmo && (
           <Text
-            accessibilityRole="header"
             style={[
-              styles.headerTitulo,
-              { color: tema.textPrimary, fontSize: tema.fontSize(20) },
+              styles.subtituloTopo,
+              { color: tema.textSecondary, fontSize: tema.fontSize(12) },
             ]}
           >
-            Explorar Serviços
+            Selecione um ou mais serviços para agendar
           </Text>
-          {!config.modoCalmo && (
-            <Text
-              style={[
-                styles.headerSub,
-                { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-              ]}
-            >
-              Selecione um ou mais serviços para agendar
-            </Text>
-          )}
-        </View>
-      </View>
+        )}
 
-      <View style={styles.filtrosArea}>
         <View
           style={[
             styles.searchBox,
@@ -309,7 +272,7 @@ export default function ExplorarServicosScreen() {
                   style={[
                     styles.chipTexto,
                     {
-                      color: ativa ? tema.textOnAccent : tema.textSecondary,
+                      color: ativa ? tema.textOnAccent : tema.textPrimary,
                       fontSize: tema.fontSize(13),
                     },
                   ]}
@@ -368,7 +331,7 @@ export default function ExplorarServicosScreen() {
                 <Text
                   style={[
                     styles.grupoQtd,
-                    { color: tema.textMuted, fontSize: tema.fontSize(12) },
+                    { color: tema.textSecondary, fontSize: tema.fontSize(12) },
                   ]}
                 >
                   {grupo.itens.length} {grupo.itens.length === 1 ? 'opção' : 'opções'}
@@ -448,7 +411,7 @@ export default function ExplorarServicosScreen() {
                           <Text
                             style={[
                               styles.duracaoTexto,
-                              { color: tema.textMuted, fontSize: tema.fontSize(12) },
+                              { color: tema.textSecondary, fontSize: tema.fontSize(12) },
                             ]}
                           >
                             • {item.duracao}
@@ -531,31 +494,20 @@ export default function ExplorarServicosScreen() {
           </TouchableOpacity>
         </View>
       )}
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-  },
-  backBtn: {
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  headerTitulo: { fontWeight: 'bold' },
-  headerSub: { marginTop: 2 },
   filtrosArea: {
     paddingHorizontal: 16,
     paddingTop: 14,
     paddingBottom: 6,
     gap: 12,
+  },
+  subtituloTopo: {
+    fontWeight: '600',
   },
   searchBox: {
     flexDirection: 'row',

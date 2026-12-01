@@ -1,6 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import { onAuthStateChanged } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import {
@@ -16,14 +17,13 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
 const MAX_BASE64_CHARS = 750000;
 
 function formatarTelefoneInput(valor) {
-  const digitos = valor.replace(/\D/g, '').slice(0, 11);
+  const digitos = String(valor || '').replace(/\D/g, '').slice(0, 11);
   if (digitos.length <= 2) return digitos;
   if (digitos.length <= 6) return `(${digitos.slice(0, 2)}) ${digitos.slice(2)}`;
   if (digitos.length <= 10) {
@@ -33,56 +33,78 @@ function formatarTelefoneInput(valor) {
 }
 
 function validarEmail(email) {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || '').trim());
 }
 
 function montarDataUriBase64(base64Str) {
   if (!base64Str) return '';
-  if (base64Str.startsWith('data:image/')) return base64Str;
-  return `data:image/jpeg;base64,${base64Str}`;
+  const limpo = String(base64Str).trim();
+  if (limpo.startsWith('data:image/')) return limpo;
+  return `data:image/jpeg;base64,${limpo}`;
 }
 
 export default function EditarPerfilScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
   const { tema, config } = useAcessibilidade();
-  const usuarioAtual = auth.currentUser;
 
+  const [usuarioAtual, setUsuarioAtual] = useState(() => auth.currentUser);
   const [nome, setNome] = useState(typeof params.nome === 'string' ? params.nome : '');
   const [telefone, setTelefone] = useState(
     typeof params.telefone === 'string' ? formatarTelefoneInput(params.telefone) : ''
   );
   const [email, setEmail] = useState(
-    typeof params.email === 'string' ? params.email : usuarioAtual?.email || ''
+    typeof params.email === 'string' ? params.email : auth.currentUser?.email || ''
   );
   const [fotoPerfil, setFotoPerfil] = useState(
-    typeof params.fotoPerfil === 'string' ? params.fotoPerfil : usuarioAtual?.photoURL || ''
+    typeof params.fotoPerfil === 'string' ? params.fotoPerfil : ''
   );
 
   const [carregandoInicial, setCarregandoInicial] = useState(true);
   const [salvando, setSalvando] = useState(false);
+  const [erroFoto, setErroFoto] = useState(false);
+
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setUsuarioAtual(user);
+      if (user?.email) {
+        setEmail((prev) => prev || user.email);
+      }
+      if (!user) {
+        setCarregandoInicial(false);
+      }
+    });
+    return () => unsubAuth();
+  }, []);
 
   useEffect(() => {
     let ativo = true;
 
     async function carregarDadosAtuais() {
-      if (!usuarioAtual?.uid) {
+      const uid = usuarioAtual?.uid;
+      if (!uid) {
         setCarregandoInicial(false);
         return;
       }
 
       try {
-        const snap = await getDoc(doc(db, 'usuarios', usuarioAtual.uid));
+        const snap = await getDoc(doc(db, 'usuarios', uid));
         if (ativo && snap.exists()) {
           const dados = snap.data();
-          setNome((prev) => dados.nome ?? prev);
-          setTelefone((prev) =>
-            dados.telefone !== undefined
-              ? formatarTelefoneInput(String(dados.telefone))
-              : prev
+          setNome(dados.nome ?? dados.nomeCompleto ?? '');
+          setTelefone(
+            dados.telefone !== undefined ? formatarTelefoneInput(String(dados.telefone)) : ''
           );
-          setEmail((prev) => dados.email ?? prev ?? usuarioAtual.email ?? '');
-          setFotoPerfil((prev) => dados.fotoPerfil ?? prev ?? '');
+          setEmail(dados.email ?? usuarioAtual?.email ?? '');
+          const fotoSalva =
+            dados.fotoPerfil ??
+            dados.fotoUrl ??
+            dados.fotoURL ??
+            dados.foto ??
+            dados.avatar ??
+            '';
+          setFotoPerfil(fotoSalva);
+          setErroFoto(false);
         }
       } catch (error) {
         console.error('Erro ao carregar dados para edição:', error);
@@ -130,8 +152,10 @@ export default function EditarPerfilScreen() {
           );
           return;
         }
+        setErroFoto(false);
         setFotoPerfil(dataUri);
       } else if (asset.uri) {
+        setErroFoto(false);
         setFotoPerfil(asset.uri);
       }
     } catch (error) {
@@ -161,7 +185,8 @@ export default function EditarPerfilScreen() {
       return;
     }
 
-    if (!usuarioAtual?.uid) {
+    const uid = usuarioAtual?.uid;
+    if (!uid) {
       Alert.alert('Erro', 'Usuário não autenticado.');
       return;
     }
@@ -176,20 +201,21 @@ export default function EditarPerfilScreen() {
 
     setSalvando(true);
     try {
-      const userRef = doc(db, 'usuarios', usuarioAtual.uid);
+      const userRef = doc(db, 'usuarios', uid);
 
       await updateDoc(userRef, {
         nome: nomeLimpo,
         telefone: telefoneLimpo,
         email: emailLimpo,
         fotoPerfil: fotoPerfil || '',
+        fotoUrl: fotoPerfil || '',
         atualizadoEm: serverTimestamp(),
       });
 
       Alert.alert('Sucesso', 'Perfil atualizado com sucesso!', [
         {
           text: 'OK',
-          onPress: () => router.back(),
+          onPress: () => router.replace('/(cliente)/perfil'),
         },
       ]);
     } catch (error) {
@@ -204,45 +230,7 @@ export default function EditarPerfilScreen() {
   }
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      <View
-        style={[
-          styles.topBar,
-          {
-            backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
-          },
-        ]}
-      >
-        <TouchableOpacity
-          hitSlop={tema.hitSlopPadrao}
-          accessibilityRole="button"
-          accessibilityLabel="Voltar para a tela anterior"
-          onPress={() => router.back()}
-          style={[
-            styles.backButton,
-            {
-              minWidth: tema.minTouchHeight,
-              minHeight: tema.minTouchHeight,
-              alignItems: 'center',
-              justifyContent: 'center',
-            },
-          ]}
-        >
-          <Ionicons name="arrow-back" size={24} color={tema.textPrimary} />
-        </TouchableOpacity>
-        <Text
-          accessibilityRole="header"
-          style={[
-            styles.topTitle,
-            { color: tema.textPrimary, fontSize: tema.fontSize(18) },
-          ]}
-        >
-          Editar Perfil
-        </Text>
-        <View style={{ width: Math.max(24, tema.minTouchHeight) }} />
-      </View>
-
+    <View style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
       {carregandoInicial ? (
         <View style={styles.centro}>
           <ActivityIndicator
@@ -273,9 +261,11 @@ export default function EditarPerfilScreen() {
                 onPress={escolherFotoGaleria}
                 activeOpacity={0.85}
               >
-                {fotoPerfil ? (
+                {fotoPerfil && !erroFoto ? (
                   <Image
                     source={{ uri: fotoPerfil }}
+                    resizeMode="cover"
+                    onError={() => setErroFoto(true)}
                     style={[styles.avatarImagem, { borderColor: tema.accent }]}
                   />
                 ) : (
@@ -463,28 +453,13 @@ export default function EditarPerfilScreen() {
           </ScrollView>
         </KeyboardAvoidingView>
       )}
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-  },
-  topBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 16,
-    paddingBottom: 14,
-    borderBottomWidth: 1,
-  },
-  topTitle: {
-    fontWeight: 'bold',
-  },
-  backButton: {
-    padding: 4,
   },
   centro: {
     flex: 1,

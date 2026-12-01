@@ -18,8 +18,13 @@ function ConteudoRaizApp() {
   const [usuarioLogado, setUsuarioLogado] = useState(false);
   const [grupoAcesso, setGrupoAcesso] = useState(null);
 
+  const bgDark = tema?.bgDark || '#272A27';
+  const accent = tema?.accent || '#FF98B9';
+
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      setCarregando(true);
+
       if (user) {
         try {
           const userDoc = await getDoc(doc(db, 'usuarios', user.uid));
@@ -53,7 +58,7 @@ function ConteudoRaizApp() {
       setCarregando(false);
     });
 
-    return unsubscribe;
+    return () => unsubscribe();
   }, []);
 
   useEffect(() => {
@@ -85,16 +90,21 @@ function ConteudoRaizApp() {
           flex: 1,
           justifyContent: 'center',
           alignItems: 'center',
-          backgroundColor: tema?.bgDark || '#1E201E',
+          backgroundColor: bgDark,
         }}
       >
-        <ActivityIndicator size="large" color={tema?.accent || '#FF98B9'} />
+        <ActivityIndicator size="large" color={accent} />
       </View>
     );
   }
 
   return (
-    <Stack screenOptions={{ headerShown: false }}>
+    <Stack
+      screenOptions={{
+        headerShown: false,
+        contentStyle: { backgroundColor: bgDark },
+      }}
+    >
       <Stack.Screen name="index" />
       <Stack.Screen name="cadastro" />
       <Stack.Screen name="esqueci-senha" />

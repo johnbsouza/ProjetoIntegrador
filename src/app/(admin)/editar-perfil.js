@@ -1,13 +1,18 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { useRouter } from 'expo-router';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
-import { useEffect, useState } from 'react';
+import { useNavigation, useRouter } from 'expo-router';
+import { onAuthStateChanged } from 'firebase/auth';
+import { doc, getDoc, serverTimestamp, updateDoc } from 'firebase/firestore';
+import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
+  KeyboardAvoidingView,
+  Platform,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -15,47 +20,104 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { auth, db } from '../../config/firebase';
+import { auth, db, storage } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
-export default function EditarPerfilAdminScreen() {
+function formatarTelefone(valor) {
+  const digitos = String(valor || '').replace(/\D/g, '').slice(0, 11);
+  if (digitos.length <= 2) return digitos ? `(${digitos}` : '';
+  if (digitos.length <= 6) return `(${digitos.slice(0, 2)}) ${digitos.slice(2)}`;
+  if (digitos.length <= 10) {
+    return `(${digitos.slice(0, 2)}) ${digitos.slice(2, 6)}-${digitos.slice(6)}`;
+  }
+  return `(${digitos.slice(0, 2)}) ${digitos.slice(2, 7)}-${digitos.slice(7)}`;
+}
+
+export default function TelaEditarPerfilAdmin() {
+  const navigation = useNavigation();
   const router = useRouter();
   const { tema, config } = useAcessibilidade();
-  const [nome, setNome] = useState('');
-  const [email, setEmail] = useState('');
-  const [telefone, setTelefone] = useState('');
-  const [fotoBase64, setFotoBase64] = useState(null);
+
   const [carregando, setCarregando] = useState(true);
   const [salvando, setSalvando] = useState(false);
 
+  const [nome, setNome] = useState('');
+  const [email, setEmail] = useState('');
+  const [telefone, setTelefone] = useState('');
+  const [cargo, setCargo] = useState('Administrador(a)');
+  const [bio, setBio] = useState('');
+  const [fotoPerfil, setFotoPerfil] = useState(null);
+  const [fotoAlterada, setFotoAlterada] = useState(false);
+
+  const [estadoInicial, setEstadoInicial] = useState({
+    nome: '',
+    telefone: '',
+    cargo: 'Administrador(a)',
+    bio: '',
+    fotoPerfil: null,
+  });
+
   useEffect(() => {
-    carregarDados();
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      if (!user) {
+        setCarregando(false);
+        return;
+      }
+
+      setEmail(user.email || '');
+
+      try {
+        const snap = await getDoc(doc(db, 'usuarios', user.uid));
+        const dados = snap.exists() ? snap.data() : {};
+        const inicial = {
+          nome: dados.nome || user.displayName || '',
+          telefone: formatarTelefone(dados.telefone || dados.whatsapp || ''),
+          cargo: dados.cargo || 'Administrador(a)',
+          bio: dados.bio || dados.observacoes || '',
+          fotoPerfil: dados.fotoPerfil || null,
+        };
+
+        setNome(inicial.nome);
+        setTelefone(inicial.telefone);
+        setCargo(inicial.cargo);
+        setBio(inicial.bio);
+        setFotoPerfil(inicial.fotoPerfil);
+        setFotoAlterada(false);
+        setEstadoInicial(inicial);
+      } catch (error) {
+        console.error('Erro ao carregar perfil:', error);
+        Alert.alert('Erro', 'Não foi possível carregar os dados do perfil.');
+      } finally {
+        setCarregando(false);
+      }
+    });
+
+    return () => unsub();
   }, []);
 
-  async function carregarDados() {
-    try {
-      const user = auth.currentUser;
-      if (user) {
-        setEmail(user.email || '');
-        const userDoc = await getDoc(doc(db, 'usuarios', user.uid));
-        if (userDoc.exists()) {
-          const data = userDoc.data();
-          setNome(data.nome || '');
-          setTelefone(data.telefone || '');
-          setFotoBase64(data.fotoPerfil || null);
-        }
-      }
-    } catch (error) {
-      console.error('Erro ao carregar dados:', error);
-    } finally {
-      setCarregando(false);
+  const temAlteracoes = useMemo(() => {
+    return (
+      fotoAlterada ||
+      nome.trim() !== estadoInicial.nome.trim() ||
+      telefone !== estadoInicial.telefone ||
+      cargo.trim() !== estadoInicial.cargo.trim() ||
+      bio.trim() !== estadoInicial.bio.trim() ||
+      fotoPerfil !== estadoInicial.fotoPerfil
+    );
+  }, [fotoAlterada, nome, telefone, cargo, bio, fotoPerfil, estadoInicial]);
+
+  function abrirMenuLateral() {
+    if (typeof navigation.openDrawer === 'function') {
+      navigation.openDrawer();
+    } else if (typeof navigation.dispatch === 'function') {
+      navigation.dispatch({ type: 'OPEN_DRAWER' });
     }
   }
 
-  async function escolherFoto() {
+  async function escolherFotoDaGaleria() {
     const permissao = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permissao.granted) {
-      Alert.alert('Permissão negada', 'Precisamos de acesso à galeria para definir a foto de perfil.');
+      Alert.alert('Permissão necessária', 'Permita o acesso às fotos para alterar o avatar.');
       return;
     }
 
@@ -63,320 +125,494 @@ export default function EditarPerfilAdminScreen() {
       mediaTypes: ['images'],
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.5,
-      base64: true,
+      quality: 0.8,
     });
 
-    if (!resultado.canceled && resultado.assets[0].base64) {
-      const imagemUri = `data:image/jpeg;base64,${resultado.assets[0].base64}`;
-      setFotoBase64(imagemUri);
+    if (!resultado.canceled && resultado.assets?.[0]?.uri) {
+      setFotoPerfil(resultado.assets[0].uri);
+      setFotoAlterada(true);
     }
   }
 
-  async function handleSalvar() {
+  async function tirarFotoComCamera() {
+    const permissao = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permissao.granted) {
+      Alert.alert('Permissão necessária', 'Permita o acesso à câmera para tirar uma foto.');
+      return;
+    }
+
+    const resultado = await ImagePicker.launchCameraAsync({
+      allowsEditing: true,
+      aspect: [1, 1],
+      quality: 0.8,
+    });
+
+    if (!resultado.canceled && resultado.assets?.[0]?.uri) {
+      setFotoPerfil(resultado.assets[0].uri);
+      setFotoAlterada(true);
+    }
+  }
+
+  function abrirOpcoesFoto() {
+    const opcoes = [
+      { text: 'Escolher da galeria', onPress: escolherFotoDaGaleria },
+      { text: 'Tirar foto', onPress: tirarFotoComCamera },
+    ];
+
+    if (fotoPerfil) {
+      opcoes.push({
+        text: 'Remover foto',
+        style: 'destructive',
+        onPress: () => {
+          setFotoPerfil(null);
+          setFotoAlterada(true);
+        },
+      });
+    }
+
+    opcoes.push({ text: 'Cancelar', style: 'cancel' });
+
+    Alert.alert('Foto de Perfil', 'Escolha como deseja atualizar sua imagem:', opcoes);
+  }
+
+  async function enviarFotoSeNecessario(uid, uri) {
+    if (!uri) return null;
+    if (uri.startsWith('http://') || uri.startsWith('https://')) {
+      return uri;
+    }
+
+    const resposta = await fetch(uri);
+    const blob = await resposta.blob();
+    const arquivoRef = ref(storage, `avatars/${uid}_${Date.now()}.jpg`);
+    await uploadBytes(arquivoRef, blob);
+    return await getDownloadURL(arquivoRef);
+  }
+
+  async function salvarAlteracoes() {
+    const user = auth.currentUser;
+    if (!user) {
+      Alert.alert('Sessão expirada', 'Inicie sessão novamente para guardar as alterações.');
+      return;
+    }
+
     if (!nome.trim()) {
-      Alert.alert('Atenção', 'O campo Nome Completo não pode estar em branco.');
+      Alert.alert('Nome obrigatório', 'Preencha o seu nome antes de guardar.');
       return;
     }
 
     setSalvando(true);
     try {
-      const user = auth.currentUser;
-      if (user) {
-        await updateDoc(doc(db, 'usuarios', user.uid), {
-          nome: nome.trim(),
-          telefone: telefone.trim(),
-          fotoPerfil: fotoBase64 || '',
-        });
+      const urlFotoFinal = await enviarFotoSeNecessario(user.uid, fotoPerfil);
+      const telefoneLimpo = telefone.replace(/\D/g, '');
 
-        Alert.alert('Sucesso', 'Perfil atualizado com sucesso!', [
-          { text: 'OK', onPress: () => router.back() },
-        ]);
-      }
+      const dadosAtualizados = {
+        nome: nome.trim(),
+        telefone: telefoneLimpo,
+        whatsapp: telefoneLimpo,
+        cargo: cargo.trim() || 'Administrador(a)',
+        bio: bio.trim(),
+        fotoPerfil: urlFotoFinal,
+        atualizadoEm: serverTimestamp(),
+      };
+
+      await updateDoc(doc(db, 'usuarios', user.uid), dadosAtualizados);
+
+      const novoEstado = {
+        nome: dadosAtualizados.nome,
+        telefone: formatarTelefone(telefoneLimpo),
+        cargo: dadosAtualizados.cargo,
+        bio: dadosAtualizados.bio,
+        fotoPerfil: urlFotoFinal,
+      };
+
+      setFotoPerfil(urlFotoFinal);
+      setFotoAlterada(false);
+      setEstadoInicial(novoEstado);
+
+      Alert.alert('Sucesso', 'Perfil atualizado na Lirium Esmalteria.', [
+        { text: 'OK', onPress: () => router.back() },
+      ]);
     } catch (error) {
-      console.error('Erro ao atualizar perfil:', error);
-      Alert.alert('Erro', 'Não foi possível guardar as alterações. A imagem pode ser muito pesada.');
+      console.error('Erro ao guardar perfil:', error);
+      Alert.alert('Erro', 'Não foi possível guardar as alterações do perfil.');
     } finally {
       setSalvando(false);
     }
   }
 
+  const bordaPadrao = config.altoContraste ? tema.accentBorder : tema.borderSubtle;
+  const inicial = (nome || email || 'A').charAt(0).toUpperCase();
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      <View
-        style={[
-          styles.topBar,
-          {
-            backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
-          },
-        ]}
-      >
+    <SafeAreaView style={[styles.tela, { backgroundColor: tema.bgPrimary }]}>
+      <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
+
+      <View style={styles.header}>
         <TouchableOpacity
-          onPress={() => router.back()}
           hitSlop={tema.hitSlopPadrao}
           accessibilityRole="button"
-          accessibilityLabel="Voltar para a tela anterior"
+          accessibilityLabel="Abrir menu lateral"
           style={[
-            styles.backButton,
+            styles.menuButton,
             {
               minWidth: tema.minTouchHeight,
               minHeight: tema.minTouchHeight,
-              alignItems: 'center',
-              justifyContent: 'center',
             },
           ]}
+          onPress={abrirMenuLateral}
         >
-          <Ionicons name="arrow-back" size={24} color={tema.textPrimary} />
+          <Ionicons name="menu" size={24} color={tema.accent} accessible={false} />
         </TouchableOpacity>
-        <Text
-          accessibilityRole="header"
-          style={[
-            styles.topTitle,
-            { color: tema.textPrimary, fontSize: tema.fontSize(18) },
-          ]}
-        >
-          Editar Perfil
-        </Text>
-        <View style={{ width: tema.minTouchHeight }} />
+
+        <View style={styles.headerTextos}>
+          <Text
+            accessibilityRole="header"
+            style={[styles.tituloTopo, { color: tema.textPrimary, fontSize: tema.fontSize(20) }]}
+          >
+            Editar Perfil
+          </Text>
+          {!config.modoCalmo && (
+            <Text style={[styles.subtituloTopo, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+              Lirium Esmalteria • Conta administrativa
+            </Text>
+          )}
+        </View>
+
+        {temAlteracoes && (
+          <View style={[styles.badgePendente, { backgroundColor: tema.bgElevated, borderColor: tema.accent }]}>
+            <Text style={{ color: tema.accent, fontSize: tema.fontSize(11), fontWeight: '700' }}>
+              Não salvo
+            </Text>
+          </View>
+        )}
       </View>
 
       {carregando ? (
-        <ActivityIndicator
-          color={tema.accent}
-          accessibilityLabel="Carregando dados do perfil"
-          style={{ marginTop: 40 }}
-        />
+        <ActivityIndicator color={tema.accent} style={{ marginTop: 48 }} />
       ) : (
-        <ScrollView
-          contentContainerStyle={[
-            styles.scrollContent,
-            { paddingBottom: 88 + tema.espacoExtra },
-          ]}
-          showsVerticalScrollIndicator={false}
+        <KeyboardAvoidingView
+          style={{ flex: 1 }}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
-          <View style={styles.avatarSection}>
-            <TouchableOpacity
-              onPress={escolherFoto}
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Alterar foto de perfil"
-              style={styles.avatarWrapper}
-            >
-              {fotoBase64 ? (
-                <Image
-                  source={{ uri: fotoBase64 }}
-                  accessibilityLabel="Foto de perfil atual"
-                  style={styles.avatarImage}
-                />
-              ) : (
+          <ScrollView
+            showsVerticalScrollIndicator={false}
+            contentContainerStyle={[
+              styles.conteudo,
+              { paddingBottom: 100 + tema.espacoExtra, gap: 14 + tema.espacoExtra },
+            ]}
+          >
+            <View style={[styles.avatarCard, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+              <TouchableOpacity
+                hitSlop={tema.hitSlopPadrao}
+                accessibilityRole="button"
+                accessibilityLabel="Alterar foto de perfil"
+                onPress={abrirOpcoesFoto}
+                style={styles.avatarWrapper}
+              >
                 <View
                   style={[
-                    styles.avatarPlaceholder,
-                    { backgroundColor: tema.accent },
+                    styles.avatarCirculo,
+                    { backgroundColor: tema.bgElevated, borderColor: tema.accent },
                   ]}
                 >
-                  <Ionicons name="camera" size={28} color={tema.textOnAccent} accessible={false} />
+                  {fotoPerfil ? (
+                    <Image source={{ uri: fotoPerfil }} style={styles.avatarImagem} />
+                  ) : (
+                    <Text style={[styles.avatarInicial, { color: tema.accent, fontSize: tema.fontSize(28) }]}>
+                      {inicial}
+                    </Text>
+                  )}
                 </View>
-              )}
+                <View style={[styles.cameraBadge, { backgroundColor: tema.accent, borderColor: tema.bgSurface }]}>
+                  <Ionicons name="camera" size={15} color={tema.textOnAccent} accessible={false} />
+                </View>
+              </TouchableOpacity>
+
+              <View style={styles.avatarAcoes}>
+                <TouchableOpacity
+                  hitSlop={tema.hitSlopPadrao}
+                  accessibilityRole="button"
+                  onPress={abrirOpcoesFoto}
+                >
+                  <Text style={[styles.linkAlterarFoto, { color: tema.accent, fontSize: tema.fontSize(14) }]}>
+                    Alterar foto
+                  </Text>
+                </TouchableOpacity>
+
+                {fotoPerfil && (
+                  <TouchableOpacity
+                    hitSlop={tema.hitSlopPadrao}
+                    accessibilityRole="button"
+                    onPress={() => {
+                      setFotoPerfil(null);
+                      setFotoAlterada(true);
+                    }}
+                  >
+                    <Text style={{ color: tema.danger, fontSize: tema.fontSize(12), fontWeight: '600' }}>
+                      Remover foto
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+
+            <View style={[styles.formCard, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+              <Text style={[styles.label, { color: tema.textPrimary, fontSize: tema.fontSize(13) }]}>
+                Nome
+              </Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: tema.bgElevated,
+                    color: tema.textPrimary,
+                    borderColor: bordaPadrao,
+                    fontSize: tema.fontSize(15),
+                    minHeight: Math.max(46, tema.minTouchHeight),
+                  },
+                ]}
+                placeholder="Seu nome completo"
+                placeholderTextColor={tema.textMuted}
+                value={nome}
+                onChangeText={setNome}
+              />
+
+              <Text style={[styles.label, { color: tema.textPrimary, fontSize: tema.fontSize(13) }]}>
+                Telefone / WhatsApp
+              </Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: tema.bgElevated,
+                    color: tema.textPrimary,
+                    borderColor: bordaPadrao,
+                    fontSize: tema.fontSize(15),
+                    minHeight: Math.max(46, tema.minTouchHeight),
+                  },
+                ]}
+                placeholder="(11) 99999-9999"
+                placeholderTextColor={tema.textMuted}
+                keyboardType="phone-pad"
+                value={telefone}
+                onChangeText={(txt) => setTelefone(formatarTelefone(txt))}
+              />
+
+              <Text style={[styles.label, { color: tema.textPrimary, fontSize: tema.fontSize(13) }]}>
+                Cargo / Função
+              </Text>
+              <TextInput
+                style={[
+                  styles.input,
+                  {
+                    backgroundColor: tema.bgElevated,
+                    color: tema.textPrimary,
+                    borderColor: bordaPadrao,
+                    fontSize: tema.fontSize(15),
+                    minHeight: Math.max(46, tema.minTouchHeight),
+                  },
+                ]}
+                placeholder="Ex.: Administrador(a)"
+                placeholderTextColor={tema.textMuted}
+                value={cargo}
+                onChangeText={setCargo}
+              />
+
+              <Text style={[styles.label, { color: tema.textPrimary, fontSize: tema.fontSize(13) }]}>
+                E-mail da conta
+              </Text>
               <View
                 style={[
-                  styles.cameraIconBadge,
+                  styles.inputSomenteLeitura,
                   {
-                    backgroundColor: tema.bgDark,
-                    borderColor: tema.bgSurface,
+                    backgroundColor: tema.bgPrimary,
+                    borderColor: tema.borderSubtle,
+                    minHeight: Math.max(46, tema.minTouchHeight),
                   },
                 ]}
               >
-                <Ionicons name="pencil" size={14} color={tema.textPrimary} accessible={false} />
+                <Ionicons name="mail-outline" size={17} color={tema.textMuted} accessible={false} />
+                <Text
+                  numberOfLines={1}
+                  style={{ color: tema.textSecondary, fontSize: tema.fontSize(14), flex: 1 }}
+                >
+                  {email || 'Sem e-mail vinculado'}
+                </Text>
               </View>
-            </TouchableOpacity>
-            <Text
-              style={[
-                styles.mudarFotoText,
-                { color: tema.accent, fontSize: tema.fontSize(13) },
-              ]}
-            >
-              Alterar foto de perfil
-            </Text>
-          </View>
 
-          <Text
-            style={[
-              styles.label,
-              {
-                color: tema.textPrimary,
-                fontSize: tema.fontSize(14),
-                marginTop: 15 + tema.espacoExtra,
-              },
-            ]}
-          >
-            Nome Completo
-          </Text>
-          <TextInput
-            accessibilityLabel="Nome Completo"
-            style={[
-              styles.input,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                fontSize: tema.fontSize(16),
-                color: tema.textPrimary,
-                minHeight: tema.minTouchHeight,
-              },
-            ]}
-            value={nome}
-            onChangeText={setNome}
-            placeholder="Digite seu nome completo"
-            placeholderTextColor={tema.textMuted}
-          />
-
-          <Text
-            style={[
-              styles.label,
-              {
-                color: tema.textPrimary,
-                fontSize: tema.fontSize(14),
-                marginTop: 15 + tema.espacoExtra,
-              },
-            ]}
-          >
-            E-mail (Leitura)
-          </Text>
-          <TextInput
-            accessibilityLabel="E-mail somente leitura"
-            accessibilityState={{ disabled: true }}
-            style={[
-              styles.input,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: tema.borderSubtle,
-                fontSize: tema.fontSize(16),
-                color: tema.textSecondary,
-                minHeight: tema.minTouchHeight,
-                opacity: 0.7,
-              },
-            ]}
-            value={email}
-            editable={false}
-            keyboardType="email-address"
-            placeholderTextColor={tema.textMuted}
-          />
-
-          <Text
-            style={[
-              styles.label,
-              {
-                color: tema.textPrimary,
-                fontSize: tema.fontSize(14),
-                marginTop: 15 + tema.espacoExtra,
-              },
-            ]}
-          >
-            Telefone
-          </Text>
-          <TextInput
-            accessibilityLabel="Telefone"
-            style={[
-              styles.input,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                fontSize: tema.fontSize(16),
-                color: tema.textPrimary,
-                minHeight: tema.minTouchHeight,
-              },
-            ]}
-            value={telefone}
-            onChangeText={setTelefone}
-            keyboardType="phone-pad"
-            placeholder="(11) 99999-9999"
-            placeholderTextColor={tema.textMuted}
-          />
-
-          <TouchableOpacity
-            hitSlop={tema.hitSlopPadrao}
-            accessibilityRole="button"
-            accessibilityLabel={salvando ? 'A guardar alterações' : 'Guardar alterações'}
-            accessibilityState={{ disabled: salvando, busy: salvando }}
-            style={[
-              styles.saveButton,
-              {
-                backgroundColor: tema.accent,
-                minHeight: tema.minTouchHeight,
-                justifyContent: 'center',
-              },
-              salvando && { opacity: 0.6 },
-            ]}
-            onPress={handleSalvar}
-            disabled={salvando}
-          >
-            {salvando ? (
-              <ActivityIndicator color={tema.textOnAccent} />
-            ) : (
-              <Text
-                style={[
-                  styles.saveButtonText,
-                  { color: tema.textOnAccent, fontSize: tema.fontSize(16) },
-                ]}
-              >
-                Guardar Alterações
+              <Text style={[styles.label, { color: tema.textPrimary, fontSize: tema.fontSize(13) }]}>
+                Observações / Bio
               </Text>
-            )}
-          </TouchableOpacity>
-        </ScrollView>
+              <TextInput
+                style={[
+                  styles.input,
+                  styles.inputBio,
+                  {
+                    backgroundColor: tema.bgElevated,
+                    color: tema.textPrimary,
+                    borderColor: bordaPadrao,
+                    fontSize: tema.fontSize(14),
+                    minHeight: Math.max(84, tema.minTouchHeight),
+                  },
+                ]}
+                placeholder="Notas internas ou apresentação do perfil..."
+                placeholderTextColor={tema.textMuted}
+                multiline
+                maxLength={240}
+                value={bio}
+                onChangeText={setBio}
+              />
+              {!config.modoCalmo && (
+                <Text style={[styles.contadorBio, { color: tema.textMuted, fontSize: tema.fontSize(11) }]}>
+                  {bio.length}/240 caracteres
+                </Text>
+              )}
+            </View>
+
+            <TouchableOpacity
+              hitSlop={tema.hitSlopPadrao}
+              accessibilityRole="button"
+              accessibilityLabel="Salvar alterações do perfil"
+              activeOpacity={0.85}
+              disabled={salvando}
+              style={[
+                styles.btnSalvar,
+                {
+                  backgroundColor: tema.accent,
+                  minHeight: Math.max(50, tema.minTouchHeight),
+                  opacity: salvando ? 0.7 : 1,
+                },
+              ]}
+              onPress={salvarAlteracoes}
+            >
+              {salvando ? (
+                <ActivityIndicator color={tema.textOnAccent} />
+              ) : (
+                <>
+                  <Ionicons name="checkmark-circle-outline" size={20} color={tema.textOnAccent} accessible={false} />
+                  <Text style={[styles.btnSalvarTexto, { color: tema.textOnAccent, fontSize: tema.fontSize(15) }]}>
+                    Salvar Alterações
+                  </Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </ScrollView>
+        </KeyboardAvoidingView>
       )}
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  topBar: {
+  tela: { flex: 1, paddingHorizontal: 18 },
+  header: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 20,
-    paddingBottom: 15,
-    borderBottomWidth: 1,
+    marginTop: 12,
+    marginBottom: 12,
   },
-  topTitle: { fontWeight: 'bold' },
-  backButton: { padding: 4 },
-  scrollContent: { padding: 20 },
-  avatarSection: { alignItems: 'center', marginBottom: 20 },
-  avatarWrapper: { position: 'relative', width: 90, height: 90, borderRadius: 45 },
-  avatarImage: { width: 90, height: 90, borderRadius: 45 },
-  avatarPlaceholder: {
-    width: 90,
-    height: 90,
-    borderRadius: 45,
+  menuButton: {
     justifyContent: 'center',
     alignItems: 'center',
+    backgroundColor: 'transparent',
   },
-  cameraIconBadge: {
-    position: 'absolute',
-    bottom: 0,
-    right: 0,
-    width: 28,
-    height: 28,
-    borderRadius: 14,
-    justifyContent: 'center',
-    alignItems: 'center',
-    borderWidth: 2,
-  },
-  mudarFotoText: { fontWeight: 'bold', marginTop: 8 },
-  label: { fontWeight: 'bold', marginBottom: 8 },
-  input: {
+  headerTextos: { flex: 1, marginLeft: 10 },
+  tituloTopo: { fontWeight: 'bold', letterSpacing: 0.3 },
+  subtituloTopo: { marginTop: 2 },
+  badgePendente: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
     borderWidth: 1,
-    borderRadius: 12,
-    padding: 15,
   },
-  saveButton: {
-    borderRadius: 12,
-    paddingVertical: 16,
+  conteudo: { paddingTop: 4 },
+  avatarCard: {
     alignItems: 'center',
-    marginTop: 35,
+    padding: 18,
+    borderRadius: 18,
+    borderWidth: 1,
+    gap: 10,
   },
-  saveButtonText: { fontWeight: 'bold' },
+  avatarWrapper: {
+    position: 'relative',
+  },
+  avatarCirculo: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    borderWidth: 2,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarImagem: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+  },
+  avatarInicial: {
+    fontWeight: 'bold',
+  },
+  cameraBadge: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarAcoes: {
+    alignItems: 'center',
+    gap: 6,
+  },
+  linkAlterarFoto: {
+    fontWeight: '700',
+  },
+  formCard: {
+    padding: 16,
+    borderRadius: 18,
+    borderWidth: 1,
+  },
+  label: {
+    fontWeight: '700',
+    marginBottom: 6,
+    marginTop: 4,
+  },
+  input: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    marginBottom: 12,
+  },
+  inputSomenteLeitura: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 14,
+    marginBottom: 12,
+  },
+  inputBio: {
+    textAlignVertical: 'top',
+    marginBottom: 4,
+  },
+  contadorBio: {
+    textAlign: 'right',
+  },
+  btnSalvar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 14,
+    paddingHorizontal: 20,
+  },
+  btnSalvarTexto: {
+    fontWeight: 'bold',
+  },
 });

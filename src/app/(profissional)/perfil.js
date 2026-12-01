@@ -1,47 +1,117 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { signOut } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
-import { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, Image, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { onAuthStateChanged, reload, signOut } from 'firebase/auth';
+import { doc, onSnapshot } from 'firebase/firestore';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
+
+function extrairFotoUri(dadosUsuario, usuarioAtual) {
+  const candidatos = [
+    dadosUsuario?.fotoPerfil,
+    dadosUsuario?.fotoUrl,
+    dadosUsuario?.fotoURL,
+    dadosUsuario?.foto,
+    dadosUsuario?.photoURL,
+    dadosUsuario?.avatar,
+    dadosUsuario?.imagem,
+    dadosUsuario?.imagemUrl,
+    usuarioAtual?.photoURL,
+  ];
+
+  for (const valor of candidatos) {
+    if (typeof valor === 'string' && valor.trim().length > 0) {
+      const limpo = valor.trim();
+      if (
+        limpo.startsWith('http://') ||
+        limpo.startsWith('https://') ||
+        limpo.startsWith('file://') ||
+        limpo.startsWith('content://') ||
+        limpo.startsWith('data:image/')
+      ) {
+        return limpo;
+      }
+      return `data:image/jpeg;base64,${limpo}`;
+    }
+  }
+
+  return '';
+}
 
 export default function PerfilProfissionalScreen() {
   const router = useRouter();
   const { tema, config } = useAcessibilidade();
+
+  const [usuarioAtual, setUsuarioAtual] = useState(() => auth.currentUser);
   const [usuario, setUsuario] = useState(null);
   const [carregando, setCarregando] = useState(true);
+  const [erroImagem, setErroImagem] = useState(false);
+  const [versaoAuth, setVersaoAuth] = useState(0);
+
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setUsuarioAtual(user);
+      setErroImagem(false);
+      if (!user) {
+        setCarregando(false);
+      }
+    });
+    return () => unsubAuth();
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
-      carregarPerfil();
+      setErroImagem(false);
+      if (auth.currentUser) {
+        reload(auth.currentUser)
+          .then(() => {
+            setUsuarioAtual(auth.currentUser);
+            setVersaoAuth((v) => v + 1);
+          })
+          .catch(() => {});
+      }
     }, [])
   );
 
-  async function carregarPerfil() {
+  useEffect(() => {
+    if (!usuarioAtual?.uid) {
+      setCarregando(false);
+      return;
+    }
+
     setCarregando(true);
-    try {
-      const user = auth.currentUser;
-      if (user) {
-        const userDoc = await getDoc(doc(db, 'usuarios', user.uid));
-        if (userDoc.exists()) {
-          setUsuario(userDoc.data());
+    const unsub = onSnapshot(
+      doc(db, 'usuarios', usuarioAtual.uid),
+      (snap) => {
+        if (snap.exists()) {
+          setUsuario(snap.data());
         } else {
           setUsuario({
-            nome: user.displayName || 'Profissional',
-            email: user.email || '',
-            fotoPerfil: null,
+            nome: usuarioAtual.displayName || 'Profissional',
+            email: usuarioAtual.email || '',
           });
         }
+        setErroImagem(false);
+        setCarregando(false);
+      },
+      (error) => {
+        console.error('Erro ao buscar dados do perfil:', error);
+        setCarregando(false);
       }
-    } catch (error) {
-      console.error('Erro ao buscar dados do perfil:', error);
-    } finally {
-      setCarregando(false);
-    }
-  }
+    );
+
+    return () => unsub();
+  }, [usuarioAtual?.uid, usuarioAtual?.displayName, usuarioAtual?.email]);
 
   function handleLogout() {
     Alert.alert('Sair da Conta', 'Tem certeza de que deseja encerrar a sua sessão?', [
@@ -62,54 +132,66 @@ export default function PerfilProfissionalScreen() {
     ]);
   }
 
-  const nomeExibicao = usuario?.nome || 'Profissional Lirium';
-  const emailExibicao = usuario?.email || auth.currentUser?.email || '';
-  const inicial = usuario?.nome ? usuario.nome.charAt(0).toUpperCase() : 'P';
+  const nomeExibicao =
+    usuario?.nome || usuarioAtual?.displayName || 'Profissional Lirium';
+  const emailExibicao = usuario?.email || usuarioAtual?.email || '';
+  const telefoneExibicao = usuario?.telefone || 'Não informado';
+  const inicial = nomeExibicao ? nomeExibicao.charAt(0).toUpperCase() : 'P';
+  const fotoUri = extrairFotoUri(usuario, usuarioAtual);
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
+    <View style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
       {carregando ? (
         <ActivityIndicator
+          size="large"
           color={tema.accent}
-          accessibilityLabel="Carregando perfil"
+          accessibilityLabel="A carregar perfil"
           style={{ marginTop: 40 }}
         />
       ) : (
-        <>
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.scrollContent,
+            { paddingBottom: 96 + tema.espacoExtra, gap: 16 + tema.espacoExtra },
+          ]}
+        >
           <View
             accessible
             accessibilityLabel={`Perfil de ${nomeExibicao}, ${emailExibicao}`}
-            style={[
-              styles.header,
-              {
-                backgroundColor: tema.bgSurface,
-                borderBottomColor: tema.borderSubtle,
-              },
-            ]}
+            style={styles.avatarArea}
           >
             <View
               style={[
                 styles.avatarContainer,
                 {
-                  backgroundColor: tema.accent,
-                  borderColor: config.altoContraste ? tema.accentBorder : 'transparent',
-                  borderWidth: config.altoContraste ? 2 : 0,
+                  backgroundColor: tema.bgSurface,
+                  borderColor: tema.accent,
+                  borderWidth: 2,
                 },
               ]}
             >
-              {usuario?.fotoPerfil ? (
-                <Image source={{ uri: usuario.fotoPerfil }} style={styles.avatarImage} />
+              {fotoUri && !erroImagem ? (
+                <Image
+                  key={`${fotoUri.slice(0, 32)}-${fotoUri.length}-${versaoAuth}`}
+                  source={{ uri: fotoUri }}
+                  style={styles.avatarImage}
+                  resizeMode="cover"
+                  onError={() => setErroImagem(true)}
+                  accessibilityLabel={`Foto de perfil de ${nomeExibicao}`}
+                />
               ) : (
                 <Text
                   style={[
                     styles.avatarText,
-                    { color: tema.textOnAccent, fontSize: tema.fontSize(32) },
+                    { color: tema.accent, fontSize: tema.fontSize(32) },
                   ]}
                 >
                   {inicial}
                 </Text>
               )}
             </View>
+
             <Text
               accessibilityRole="header"
               style={[
@@ -119,120 +201,257 @@ export default function PerfilProfissionalScreen() {
             >
               {nomeExibicao}
             </Text>
-            <Text
-              style={[
-                styles.userEmail,
-                { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-              ]}
-            >
-              {emailExibicao}
-            </Text>
-          </View>
 
-          <ScrollView
-            contentContainerStyle={[
-              styles.menuContainer,
-              { paddingBottom: 88 + tema.espacoExtra },
-            ]}
-            showsVerticalScrollIndicator={false}
-          >
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Editar Perfil"
+            <View
               style={[
-                styles.menuItem,
+                styles.cargoBadge,
                 {
-                  borderBottomColor: tema.borderSubtle,
-                  minHeight: tema.minTouchHeight,
-                  paddingVertical: 18 + tema.espacoExtra / 2,
+                  backgroundColor: tema.accentSoft,
+                  borderColor: tema.accentBorder,
                 },
               ]}
-              onPress={() => router.push('/(profissional)/editar-perfil')}
             >
-              <View style={styles.menuIconInfo}>
-                <Ionicons name="create-outline" size={22} color={tema.textSecondary} accessible={false} />
-                <Text
-                  style={[
-                    styles.menuText,
-                    { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                  ]}
-                >
-                  Editar Perfil
-                </Text>
-              </View>
-              <Ionicons name="chevron-forward" size={20} color={tema.textSecondary} accessible={false} />
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Sair da Conta"
-              style={[
-                styles.logoutButton,
-                {
-                  backgroundColor: tema.dangerSoft,
-                  borderColor: tema.danger,
-                  minHeight: tema.minTouchHeight,
-                  marginTop: 30 + tema.espacoExtra,
-                },
-              ]}
-              onPress={handleLogout}
-            >
-              <Ionicons name="log-out-outline" size={22} color={tema.danger} accessible={false} />
               <Text
                 style={[
-                  styles.logoutText,
-                  { color: tema.danger, fontSize: tema.fontSize(16) },
+                  styles.cargoTexto,
+                  { color: tema.accent, fontSize: tema.fontSize(11) },
                 ]}
               >
-                Sair da Conta
+                PROFISSIONAL
               </Text>
-            </TouchableOpacity>
-          </ScrollView>
-        </>
+            </View>
+          </View>
+
+          <View
+            style={[
+              styles.cardDados,
+              {
+                backgroundColor: tema.bgSurface,
+                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+              },
+            ]}
+          >
+            <View style={styles.linhaDado}>
+              <View style={[styles.iconeDado, { backgroundColor: tema.bgElevated }]}>
+                <Ionicons name="person-outline" size={20} color={tema.accent} accessible={false} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={[
+                    styles.labelDado,
+                    { color: tema.textSecondary, fontSize: tema.fontSize(12) },
+                  ]}
+                >
+                  Nome completo
+                </Text>
+                <Text
+                  style={[
+                    styles.valorDado,
+                    { color: tema.textPrimary, fontSize: tema.fontSize(15) },
+                  ]}
+                >
+                  {nomeExibicao}
+                </Text>
+              </View>
+            </View>
+
+            <View style={[styles.divisor, { backgroundColor: tema.borderSubtle }]} />
+
+            <View style={styles.linhaDado}>
+              <View style={[styles.iconeDado, { backgroundColor: tema.bgElevated }]}>
+                <Ionicons name="call-outline" size={20} color={tema.accent} accessible={false} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={[
+                    styles.labelDado,
+                    { color: tema.textSecondary, fontSize: tema.fontSize(12) },
+                  ]}
+                >
+                  Telefone
+                </Text>
+                <Text
+                  style={[
+                    styles.valorDado,
+                    { color: tema.textPrimary, fontSize: tema.fontSize(15) },
+                  ]}
+                >
+                  {telefoneExibicao}
+                </Text>
+              </View>
+            </View>
+
+            <View style={[styles.divisor, { backgroundColor: tema.borderSubtle }]} />
+
+            <View style={styles.linhaDado}>
+              <View style={[styles.iconeDado, { backgroundColor: tema.bgElevated }]}>
+                <Ionicons name="mail-outline" size={20} color={tema.accent} accessible={false} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text
+                  style={[
+                    styles.labelDado,
+                    { color: tema.textSecondary, fontSize: tema.fontSize(12) },
+                  ]}
+                >
+                  E-mail
+                </Text>
+                <Text
+                  style={[
+                    styles.valorDado,
+                    { color: tema.textPrimary, fontSize: tema.fontSize(15) },
+                  ]}
+                >
+                  {emailExibicao || 'Não informado'}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          <TouchableOpacity
+            hitSlop={tema.hitSlopPadrao}
+            accessibilityRole="button"
+            accessibilityLabel="Editar Perfil"
+            style={[
+              styles.btnEditar,
+              {
+                backgroundColor: tema.accent,
+                minHeight: tema.minTouchHeight,
+              },
+            ]}
+            onPress={() => router.push('/(profissional)/editar-perfil')}
+          >
+            <Ionicons name="create-outline" size={20} color={tema.textOnAccent} accessible={false} />
+            <Text
+              style={[
+                styles.btnEditarTexto,
+                { color: tema.textOnAccent, fontSize: tema.fontSize(15) },
+              ]}
+            >
+              Editar Perfil
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            hitSlop={tema.hitSlopPadrao}
+            accessibilityRole="button"
+            accessibilityLabel="Sair da Conta"
+            style={[
+              styles.btnSair,
+              {
+                backgroundColor: tema.bgSurface,
+                borderColor: tema.danger,
+                minHeight: tema.minTouchHeight,
+              },
+            ]}
+            onPress={handleLogout}
+          >
+            <Ionicons name="log-out-outline" size={20} color={tema.danger} accessible={false} />
+            <Text
+              style={[
+                styles.btnSairTexto,
+                { color: tema.danger, fontSize: tema.fontSize(15) },
+              ]}
+            >
+              Sair da Conta
+            </Text>
+          </TouchableOpacity>
+        </ScrollView>
       )}
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  header: {
+  scrollContent: {
+    paddingHorizontal: 16,
+    paddingTop: 20,
+  },
+  avatarArea: {
     alignItems: 'center',
-    paddingTop: 40,
-    paddingBottom: 25,
-    borderBottomWidth: 1,
+    gap: 8,
   },
   avatarContainer: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
+    width: 96,
+    height: 96,
+    borderRadius: 48,
     justifyContent: 'center',
     alignItems: 'center',
-    marginBottom: 12,
     overflow: 'hidden',
   },
-  avatarImage: { width: 80, height: 80, borderRadius: 40 },
-  avatarText: { fontWeight: 'bold' },
-  userName: { fontWeight: 'bold', marginBottom: 4 },
-  userEmail: {},
-  menuContainer: { padding: 20 },
-  menuItem: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    borderBottomWidth: 1,
+  avatarImage: {
+    width: '100%',
+    height: '100%',
   },
-  menuIconInfo: { flexDirection: 'row', alignItems: 'center' },
-  menuText: { marginLeft: 15 },
-  logoutButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 15,
-    paddingHorizontal: 20,
-    borderRadius: 10,
+  avatarText: {
+    fontWeight: 'bold',
+  },
+  userName: {
+    fontWeight: 'bold',
+    textAlign: 'center',
+  },
+  cargoBadge: {
+    paddingHorizontal: 14,
+    paddingVertical: 4,
+    borderRadius: 12,
     borderWidth: 1,
   },
-  logoutText: { fontWeight: 'bold', marginLeft: 10 },
+  cargoTexto: {
+    fontWeight: 'bold',
+    letterSpacing: 0.6,
+  },
+  cardDados: {
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 1,
+    gap: 14,
+  },
+  linhaDado: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  iconeDado: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  labelDado: {
+    fontWeight: '600',
+  },
+  valorDado: {
+    fontWeight: 'bold',
+    marginTop: 2,
+  },
+  divisor: {
+    height: 1,
+  },
+  btnEditar: {
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  btnEditarTexto: {
+    fontWeight: 'bold',
+  },
+  btnSair: {
+    borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    borderWidth: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  btnSairTexto: {
+    fontWeight: 'bold',
+  },
 });

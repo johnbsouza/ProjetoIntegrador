@@ -1,231 +1,183 @@
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
+import { useNavigation, useRouter } from 'expo-router';
 import { Alert, Linking, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
 export default function TelaAjuda() {
   const router = useRouter();
+  const navigation = useNavigation();
   const { tema, config } = useAcessibilidade();
 
-  const abrirSuporte = async () => {
-    const url = 'mailto:suporte@lirium.com?subject=Suporte%20Lirium';
-    try {
-      await Linking.openURL(url);
-    } catch (e) {
-      Alert.alert('Erro', 'Não foi possível abrir o contacto com o suporte.');
+  function abrirMenuLateral() {
+    if (typeof navigation.openDrawer === 'function') {
+      navigation.openDrawer();
+    } else if (typeof navigation.dispatch === 'function') {
+      navigation.dispatch({ type: 'OPEN_DRAWER' });
     }
-  };
+  }
 
-  const abrirGuia = () => {
-    router.push('/guia');
-  };
+  async function abrirContatoSuporte() {
+    const url = 'mailto:suporte@liriumesmalteria.com?subject=Suporte%20Lirium%20Esmalteria';
+    const suportado = await Linking.canOpenURL(url);
+    if (suportado) {
+      await Linking.openURL(url);
+    } else {
+      Alert.alert('Suporte Técnico', 'Envie um e-mail para suporte@liriumesmalteria.com.');
+    }
+  }
 
   return (
-    <LinearGradient
-      colors={config.altoContraste ? [tema.bgPrimary, tema.bgPrimary] : ['#1E201E', '#434643', '#1A1C1A']}
-      style={{ flex: 1 }}
-    >
-      <SafeAreaView style={styles.tela}>
-        <StatusBar barStyle="light-content" backgroundColor="transparent" translucent />
+    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
+      <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
 
-        <View style={styles.header}>
+      <View style={styles.header}>
+        <TouchableOpacity
+          hitSlop={tema.hitSlopPadrao}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir menu lateral"
+          style={[
+            styles.menuButton,
+            {
+              minWidth: tema.minTouchHeight,
+              minHeight: tema.minTouchHeight,
+            },
+          ]}
+          onPress={abrirMenuLateral}
+        >
+          <Ionicons name="menu" size={24} color={tema.accent} accessible={false} />
+        </TouchableOpacity>
+        <Text
+          accessibilityRole="header"
+          style={[
+            styles.titulo,
+            { color: tema.textPrimary, fontSize: tema.fontSize(20) },
+          ]}
+        >
+          Ajuda & Suporte
+        </Text>
+      </View>
+
+      <ScrollView
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: 88 + tema.espacoExtra, gap: 14 + tema.espacoExtra },
+        ]}
+        showsVerticalScrollIndicator={false}
+      >
+        <View
+          style={[
+            styles.card,
+            {
+              backgroundColor: tema.bgSurface,
+              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+            },
+          ]}
+        >
+          <View style={styles.cardRow}>
+            <Ionicons name="book-outline" size={22} color={tema.accent} accessible={false} />
+            <Text style={[styles.cardTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(16) }]}>
+              Guia da Plataforma
+            </Text>
+          </View>
+          {!config.modoCalmo && (
+            <Text style={[styles.cardTexto, { color: tema.textSecondary, fontSize: tema.fontSize(14) }]}>
+              Veja como gerenciar agenda, serviços, pacotes, estoque, equipe e níveis de acesso.
+            </Text>
+          )}
           <TouchableOpacity
             hitSlop={tema.hitSlopPadrao}
             accessibilityRole="button"
-            accessibilityLabel="Voltar para a tela anterior"
+            accessibilityLabel="Abrir Guia da Plataforma"
             style={[
-              styles.backButton,
+              styles.btnAcao,
               {
-                minWidth: tema.minTouchHeight,
-                minHeight: tema.minTouchHeight,
-                backgroundColor: tema.bgSurface,
+                backgroundColor: tema.bgElevated,
                 borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                borderWidth: 1,
+                minHeight: tema.minTouchHeight,
               },
             ]}
-            onPress={() => router.back()}
+            onPress={() => router.push('/(admin)/guia')}
           >
-            <Ionicons name="arrow-back" size={20} color={tema.accent} />
+            <Text style={[styles.btnTexto, { color: tema.accent, fontSize: tema.fontSize(14) }]}>
+              Abrir Guia
+            </Text>
+            <Ionicons name="arrow-forward" size={16} color={tema.accent} accessible={false} />
           </TouchableOpacity>
-          <Text
-            accessibilityRole="header"
-            style={[
-              styles.tituloTopo,
-              { color: tema.accent, fontSize: tema.fontSize(22) },
-            ]}
-          >
-            Ajuda & Suporte
-          </Text>
         </View>
 
-        <ScrollView
-          contentContainerStyle={[
-            styles.scroll,
-            { paddingBottom: 88 + tema.espacoExtra, gap: 15 + tema.espacoExtra },
+        <View
+          style={[
+            styles.card,
+            {
+              backgroundColor: tema.bgSurface,
+              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+            },
           ]}
-          showsVerticalScrollIndicator={false}
         >
-          <View
+          <View style={styles.cardRow}>
+            <Ionicons name="mail-outline" size={22} color={tema.accent} accessible={false} />
+            <Text style={[styles.cardTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(16) }]}>
+              Contato Técnico
+            </Text>
+          </View>
+          {!config.modoCalmo && (
+            <Text style={[styles.cardTexto, { color: tema.textSecondary, fontSize: tema.fontSize(14) }]}>
+              Precisa de apoio com cadastro, permissões no Firestore ou sincronização de dados?
+            </Text>
+          )}
+          <TouchableOpacity
+            hitSlop={tema.hitSlopPadrao}
+            accessibilityRole="button"
+            accessibilityLabel="Entrar em contato com o suporte"
             style={[
-              styles.card,
+              styles.btnAcao,
               {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                backgroundColor: tema.accent,
+                minHeight: tema.minTouchHeight,
               },
             ]}
+            onPress={abrirContatoSuporte}
           >
-            <Ionicons
-              name="book-outline"
-              size={24}
-              color={tema.accent}
-              style={{ marginBottom: 10 }}
-              accessible={false}
-            />
-            <Text
-              accessibilityRole="header"
-              style={[
-                styles.cardTitulo,
-                { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-              ]}
-            >
-              Como utilizar a plataforma?
+            <Text style={[styles.btnTextoPrimario, { color: tema.textOnAccent, fontSize: tema.fontSize(14) }]}>
+              Falar com o Suporte
             </Text>
-            <Text
-              style={[
-                styles.cardTexto,
-                {
-                  color: tema.textSecondary,
-                  fontSize: tema.fontSize(14),
-                  lineHeight: tema.fontSize(20),
-                },
-              ]}
-            >
-              O sistema Lirium Esmalteria & Spa foi desenvolvido para gerir agendamentos, serviços, pacotes e comissões de forma integrada e segura através do painel administrativo.
-            </Text>
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Ver guia completo"
-              style={[
-                styles.botao,
-                {
-                  minHeight: tema.minTouchHeight,
-                  borderColor: tema.accent,
-                  backgroundColor: tema.accentSoft,
-                },
-              ]}
-              onPress={abrirGuia}
-            >
-              <Ionicons name="book-outline" size={18} color={tema.accent} />
-              <Text
-                style={[
-                  styles.botaoTexto,
-                  { color: tema.accent, fontSize: tema.fontSize(14) },
-                ]}
-              >
-                Ver guia completo
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          <View
-            style={[
-              styles.card,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <Ionicons
-              name="call-outline"
-              size={24}
-              color={tema.accent}
-              style={{ marginBottom: 10 }}
-              accessible={false}
-            />
-            <Text
-              accessibilityRole="header"
-              style={[
-                styles.cardTitulo,
-                { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-              ]}
-            >
-              Suporte Técnico
-            </Text>
-            <Text
-              style={[
-                styles.cardTexto,
-                {
-                  color: tema.textSecondary,
-                  fontSize: tema.fontSize(14),
-                  lineHeight: tema.fontSize(20),
-                },
-              ]}
-            >
-              Em caso de dúvidas com o acesso ou relatórios financeiros, entre em contacto com o suporte administrativo através do e-mail suporte@lirium.com.
-            </Text>
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Falar com o suporte por e-mail"
-              style={[
-                styles.botao,
-                {
-                  minHeight: tema.minTouchHeight,
-                  borderColor: tema.accent,
-                  backgroundColor: tema.accentSoft,
-                },
-              ]}
-              onPress={abrirSuporte}
-            >
-              <Ionicons name="mail-outline" size={18} color={tema.accent} />
-              <Text
-                style={[
-                  styles.botaoTexto,
-                  { color: tema.accent, fontSize: tema.fontSize(14) },
-                ]}
-              >
-                Falar com o suporte
-              </Text>
-            </TouchableOpacity>
-          </View>
-        </ScrollView>
-      </SafeAreaView>
-    </LinearGradient>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  tela: { flex: 1, paddingHorizontal: 24 },
-  header: { flexDirection: 'row', alignItems: 'center', marginVertical: 20 },
-  backButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+  container: { flex: 1, paddingHorizontal: 20 },
+  header: { flexDirection: 'row', alignItems: 'center', marginVertical: 15 },
+  menuButton: {
     justifyContent: 'center',
     alignItems: 'center',
-    borderWidth: 1,
+    backgroundColor: 'transparent',
   },
-  tituloTopo: { fontWeight: 'bold', marginLeft: 15, letterSpacing: 0.5 },
-  scroll: {},
+  titulo: { fontWeight: 'bold', marginLeft: 12, letterSpacing: 0.4 },
+  content: { paddingTop: 4 },
   card: {
-    padding: 20,
-    borderRadius: 20,
+    padding: 18,
+    borderRadius: 16,
     borderWidth: 1,
   },
-  cardTitulo: { fontWeight: 'bold', marginBottom: 8 },
-  cardTexto: {},
-  botao: {
+  cardRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 },
+  cardTitulo: { fontWeight: 'bold', flex: 1 },
+  cardTexto: { lineHeight: 20 },
+  btnAcao: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    marginTop: 16,
-    paddingVertical: 12,
+    alignSelf: 'flex-start',
+    paddingHorizontal: 16,
     borderRadius: 12,
-    borderWidth: 1,
+    gap: 8,
+    marginTop: 14,
+    justifyContent: 'center',
   },
-  botaoTexto: { fontWeight: 'bold' },
+  btnTexto: { fontWeight: 'bold' },
+  btnTextoPrimario: { fontWeight: 'bold' },
 });

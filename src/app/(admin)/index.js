@@ -1,156 +1,68 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, useRouter } from 'expo-router';
-import {
-  collection,
-  onSnapshot,
-  query,
-  where,
-} from 'firebase/firestore';
+import { collection, onSnapshot } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
-  Alert,
-  RefreshControl,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { auth, db } from '../../config/firebase';
+import { db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
-const DIAS_SEMANA = [
-  'Domingo',
-  'Segunda-feira',
-  'Terça-feira',
-  'Quarta-feira',
-  'Quinta-feira',
-  'Sexta-feira',
-  'Sábado',
+const MODULOS = [
+  { rota: '/(admin)/agenda', titulo: 'Agenda', desc: 'Atendimentos e horários', icone: 'calendar-outline' },
+  { rota: '/(admin)/clientes', titulo: 'Clientes', desc: 'Base e contatos', icone: 'people-outline' },
+  { rota: '/(admin)/catalogo-equipe', titulo: 'Catálogo e Equipe', desc: 'Serviços e profissionais', icone: 'layers-outline' },
+  { rota: '/(admin)/servicos', titulo: 'Serviços', desc: 'Preços e duração', icone: 'color-palette-outline' },
+  { rota: '/(admin)/pacotes', titulo: 'Pacotes', desc: 'Combos especiais', icone: 'gift-outline' },
+  { rota: '/(admin)/estoque', titulo: 'Caixa & Estoque', desc: 'Produtos e insumos', icone: 'cube-outline' },
+  { rota: '/(admin)/caixa', titulo: 'Caixa', desc: 'Entradas e saídas', icone: 'cash-outline' },
+  { rota: '/(admin)/despesas', titulo: 'Despesas', desc: 'Custos operacionais', icone: 'receipt-outline' },
+  { rota: '/(admin)/relatorios', titulo: 'Relatórios', desc: 'Indicadores e análise', icone: 'bar-chart-outline' },
+  { rota: '/(admin)/gerenciar-usuarios', titulo: 'Acessos', desc: 'Perfis e permissões', icone: 'shield-checkmark-outline' },
 ];
 
-function obterInfoHoje() {
-  const agora = new Date();
-  const yyyy = String(agora.getFullYear());
-  const mm = String(agora.getMonth() + 1).padStart(2, '0');
-  const dd = String(agora.getDate()).padStart(2, '0');
-  return {
-    iso: `${yyyy}-${mm}-${dd}`,
-    formatada: `${dd}/${mm}/${yyyy}`,
-    diaSemana: DIAS_SEMANA[agora.getDay()],
-  };
-}
-
-function formatarMoeda(valor) {
-  const numero = Number(valor) || 0;
-  return `R$ ${numero.toFixed(2).replace('.', ',')}`;
-}
-
-function normalizarStatus(status) {
-  const s = String(status || 'confirmado').trim().toLowerCase();
-  if (s === 'concluido' || s === 'concluído') return 'concluido';
-  if (s === 'cancelado') return 'cancelado';
-  return 'confirmado';
-}
-
-export default function AdminDashboardScreen() {
+export default function DashboardAdminScreen() {
   const router = useRouter();
   const navigation = useNavigation();
   const { tema, config } = useAcessibilidade();
-  const usuarioAtual = auth.currentUser;
-  const infoHoje = useMemo(() => obterInfoHoje(), []);
 
   const [agendamentos, setAgendamentos] = useState([]);
-  const [clientes, setClientes] = useState([]);
-  const [carregandoAgenda, setCarregandoAgenda] = useState(true);
-  const [carregandoClientes, setCarregandoClientes] = useState(true);
-  const [atualizando, setAtualizando] = useState(false);
+  const [servicos, setServicos] = useState([]);
+  const [usuarios, setUsuarios] = useState([]);
+  const [caixa, setCaixa] = useState([]);
+  const [despesas, setDespesas] = useState([]);
 
   useEffect(() => {
-    setCarregandoAgenda(true);
-
-    const unsubscribe = onSnapshot(
-      collection(db, 'agendamentos'),
-      (snapshot) => {
-        const lista = [];
-        snapshot.forEach((docSnap) => {
-          lista.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        setAgendamentos(lista);
-        setCarregandoAgenda(false);
-        setAtualizando(false);
-      },
-      (error) => {
-        console.error('Erro ao carregar agendamentos no dashboard admin:', error);
-        Alert.alert('Erro', 'Não foi possível carregar os dados de agendamentos.');
-        setCarregandoAgenda(false);
-        setAtualizando(false);
-      }
+    const u1 = onSnapshot(collection(db, 'agendamentos'), (s) =>
+      setAgendamentos(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+    const u2 = onSnapshot(collection(db, 'servicos'), (s) =>
+      setServicos(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+    const u3 = onSnapshot(collection(db, 'usuarios'), (s) =>
+      setUsuarios(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+    const u4 = onSnapshot(collection(db, 'caixa'), (s) =>
+      setCaixa(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+    const u5 = onSnapshot(collection(db, 'despesas'), (s) =>
+      setDespesas(s.docs.map((d) => ({ id: d.id, ...d.data() })))
     );
 
-    return () => unsubscribe();
-  }, []);
-
-  useEffect(() => {
-    setCarregandoClientes(true);
-
-    const qClientes = query(
-      collection(db, 'usuarios'),
-      where('nivelAcesso', '==', 'cliente')
-    );
-
-    const unsubscribe = onSnapshot(
-      qClientes,
-      (snapshot) => {
-        const lista = [];
-        snapshot.forEach((docSnap) => {
-          lista.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        setClientes(lista);
-        setCarregandoClientes(false);
-        setAtualizando(false);
-      },
-      (error) => {
-        console.error('Erro ao carregar clientes no dashboard admin:', error);
-        Alert.alert('Erro', 'Não foi possível carregar os clientes.');
-        setCarregandoClientes(false);
-        setAtualizando(false);
-      }
-    );
-
-    return () => unsubscribe();
-  }, []);
-
-  const metricas = useMemo(() => {
-    const agendamentosValidos = agendamentos.filter(
-      (item) => normalizarStatus(item.status) !== 'cancelado'
-    );
-
-    const faturamentoTotal = agendamentosValidos.reduce(
-      (soma, item) => soma + (Number(item.preco) || 0),
-      0
-    );
-
-    const faturamentoConcluido = agendamentosValidos
-      .filter((item) => normalizarStatus(item.status) === 'concluido')
-      .reduce((soma, item) => soma + (Number(item.preco) || 0), 0);
-
-    const agendamentosHojeLista = agendamentos.filter((item) => {
-      const dataDoc = item.data || item.dataAgendamento || '';
-      return dataDoc === infoHoje.iso && normalizarStatus(item.status) !== 'cancelado';
-    });
-
-    const clientesAtivosLista = clientes.filter((c) => c.ativo !== false);
-
-    return {
-      faturamentoTotal,
-      faturamentoConcluido,
-      agendamentosHojeCount: agendamentosHojeLista.length,
-      clientesAtivosCount: clientesAtivosLista.length,
+    return () => {
+      u1();
+      u2();
+      u3();
+      u4();
+      u5();
     };
-  }, [agendamentos, clientes, infoHoje.iso]);
+  }, []);
 
   function abrirMenuLateral() {
     if (typeof navigation.openDrawer === 'function') {
@@ -160,536 +72,298 @@ export default function AdminDashboardScreen() {
     }
   }
 
-  function handleRefresh() {
-    setAtualizando(true);
-    setTimeout(() => setAtualizando(false), 500);
-  }
+  const metricas = useMemo(() => {
+    const profissionaisCount = usuarios.filter((u) => u.nivelAcesso === 'profissional').length;
+    const entradas = caixa
+      .filter((item) => item.tipo !== 'saida')
+      .reduce((acc, item) => acc + Number(item.valor || 0), 0);
+    const saidasCaixa = caixa
+      .filter((item) => item.tipo === 'saida')
+      .reduce((acc, item) => acc + Number(item.valor || 0), 0);
+    const totalDespesas = despesas.reduce((acc, item) => acc + Number(item.valor || 0), 0);
+    const saldoLiquido = entradas - saidasCaixa - totalDespesas;
 
-  const carregando = carregandoAgenda || carregandoClientes;
+    return {
+      agendamentosCount: agendamentos.length,
+      servicosCount: servicos.length,
+      profissionaisCount,
+      saldoLiquido,
+    };
+  }, [agendamentos, servicos, usuarios, caixa, despesas]);
+
+  const bordaPadrao = config.altoContraste ? tema.accentBorder : tema.borderSubtle;
+  const saldoPositivo = metricas.saldoLiquido >= 0;
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      <View
-        style={[
-          styles.topBar,
-          {
-            backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
-          },
-        ]}
-      >
-        <View style={styles.topEsquerda}>
-          <TouchableOpacity
-            onPress={abrirMenuLateral}
-            hitSlop={tema.hitSlopPadrao}
-            accessibilityRole="button"
-            accessibilityLabel="Abrir menu lateral"
-            style={[
-              styles.menuButton,
-              {
-                minWidth: tema.minTouchHeight,
-                minHeight: tema.minTouchHeight,
-                alignItems: 'center',
-                justifyContent: 'center',
-              },
-            ]}
-          >
-            <Ionicons name="menu" size={26} color={tema.textPrimary} />
-          </TouchableOpacity>
+    <SafeAreaView style={[styles.tela, { backgroundColor: tema.bgPrimary }]}>
+      <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
 
-          <View style={{ flex: 1 }}>
-            {!config.modoCalmo && (
-              <Text
-                style={[
-                  styles.topSubtitulo,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                ]}
-              >
-                Painel Administrativo
-              </Text>
-            )}
-            <Text
-              accessibilityRole="header"
-              style={[
-                styles.topTitle,
-                { color: tema.textPrimary, fontSize: tema.fontSize(19) },
-              ]}
-            >
-              Lirium Esmalteria & Spa
-            </Text>
-          </View>
-        </View>
-
+      <View style={styles.header}>
         <TouchableOpacity
-          onPress={() => router.push('./perfil')}
           hitSlop={tema.hitSlopPadrao}
           accessibilityRole="button"
-          accessibilityLabel="Abrir perfil do administrador"
+          accessibilityLabel="Abrir menu lateral"
           style={[
-            styles.perfilButton,
+            styles.menuButton,
             {
               minWidth: tema.minTouchHeight,
               minHeight: tema.minTouchHeight,
-              alignItems: 'center',
-              justifyContent: 'center',
             },
           ]}
+          onPress={abrirMenuLateral}
         >
-          <Ionicons name="person-circle-outline" size={28} color={tema.accent} />
+          <Ionicons name="menu" size={24} color={tema.accent} accessible={false} />
         </TouchableOpacity>
+
+        <View style={styles.headerTextos}>
+          <Text
+            accessibilityRole="header"
+            style={[styles.tituloTopo, { color: tema.textPrimary, fontSize: tema.fontSize(20) }]}
+          >
+            Lirium Esmalteria
+          </Text>
+          {!config.modoCalmo && (
+            <Text style={[styles.subtituloTopo, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+              Painel administrativo
+            </Text>
+          )}
+        </View>
       </View>
 
       <ScrollView
+        showsVerticalScrollIndicator={false}
         contentContainerStyle={[
           styles.content,
-          { paddingBottom: 88 + tema.espacoExtra },
+          { paddingBottom: 88 + tema.espacoExtra, gap: 16 + tema.espacoExtra },
         ]}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl
-            refreshing={atualizando}
-            onRefresh={handleRefresh}
-            tintColor={tema.accent}
-            colors={[tema.accent]}
-          />
-        }
       >
         <View
-          accessible
-          accessibilityLabel={`Data de hoje: ${infoHoje.diaSemana}, ${infoHoje.formatada}`}
           style={[
-            styles.dataBanner,
+            styles.heroCard,
             {
-              backgroundColor: tema.bgElevated,
-              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              marginBottom: 16 + tema.espacoExtra,
+              backgroundColor: tema.bgSurface,
+              borderColor: saldoPositivo ? tema.accentBorder : tema.danger,
             },
           ]}
         >
-          <Ionicons name="calendar-outline" size={16} color={tema.accent} accessible={false} />
+          <View style={styles.heroTopo}>
+            <View style={styles.heroBadgeRow}>
+              <View style={[styles.heroIconeBox, { backgroundColor: tema.bgElevated }]}>
+                <Ionicons name="trending-up-outline" size={18} color={tema.accent} accessible={false} />
+              </View>
+              <Text style={[styles.heroLabel, { color: tema.textSecondary, fontSize: tema.fontSize(13) }]}>
+                Balanço Líquido
+              </Text>
+            </View>
+
+            <View
+              style={[
+                styles.statusPill,
+                {
+                  backgroundColor: saldoPositivo ? tema.bgElevated : tema.dangerSoft,
+                },
+              ]}
+            >
+              <Text
+                style={{
+                  color: saldoPositivo ? tema.accent : tema.danger,
+                  fontSize: tema.fontSize(11),
+                  fontWeight: '700',
+                }}
+              >
+                {saldoPositivo ? 'Positivo' : 'Atenção'}
+              </Text>
+            </View>
+          </View>
+
           <Text
             style={[
-              styles.dataBannerTexto,
-              { color: tema.accent, fontSize: tema.fontSize(13) },
+              styles.heroValor,
+              {
+                color: saldoPositivo ? tema.accent : tema.danger,
+                fontSize: tema.fontSize(28),
+              },
             ]}
           >
-            {infoHoje.diaSemana}, {infoHoje.formatada}
+            R$ {metricas.saldoLiquido.toFixed(2).replace('.', ',')}
           </Text>
         </View>
 
-        {carregando ? (
-          <View style={styles.loadingBox}>
-            <ActivityIndicator size="large" color={tema.accent} />
-            <Text
-              style={[
-                styles.loadingTexto,
-                { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-              ]}
-            >
-              A calcular indicadores do salão...
+        <View style={styles.metricasStrip}>
+          <View style={[styles.metricPill, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+            <Text style={[styles.metricNum, { color: tema.textPrimary, fontSize: tema.fontSize(19) }]}>
+              {metricas.agendamentosCount}
+            </Text>
+            <Text style={[styles.metricTxt, { color: tema.textSecondary, fontSize: tema.fontSize(11) }]}>
+              Agendamentos
             </Text>
           </View>
-        ) : (
-          <>
-            <View
-              accessible
-              accessibilityLabel={`Faturamento total: ${formatarMoeda(metricas.faturamentoTotal)}. Concluído até o momento: ${formatarMoeda(metricas.faturamentoConcluido)}`}
-              style={[
-                styles.cardDestaque,
-                {
-                  backgroundColor: tema.bgSurface,
-                  borderColor: tema.accentBorder,
-                  marginBottom: 14 + tema.espacoExtra,
-                },
-              ]}
-            >
-              <View style={styles.cardHeader}>
-                <View
-                  style={[
-                    styles.iconeBox,
-                    { backgroundColor: tema.accentSoft },
-                  ]}
-                  accessible={false}
-                >
-                  <Ionicons name="cash-outline" size={22} color={tema.accent} />
-                </View>
-                <Text
-                  style={[
-                    styles.cardLabel,
-                    { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-                  ]}
-                >
-                  Faturamento
-                </Text>
-              </View>
 
-              <Text
-                style={[
-                  styles.valorDestaque,
-                  { color: tema.accent, fontSize: tema.fontSize(30) },
-                ]}
-              >
-                {formatarMoeda(metricas.faturamentoTotal)}
-              </Text>
-              <Text
-                style={[
-                  styles.cardDetalhe,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                ]}
-              >
-                Concluído até o momento: {formatarMoeda(metricas.faturamentoConcluido)}
-              </Text>
-            </View>
-
-            <View
-              style={[
-                styles.gridDois,
-                {
-                  gap: 12 + tema.espacoExtra,
-                  marginBottom: 22 + tema.espacoExtra,
-                },
-              ]}
-            >
-              <View
-                accessible
-                accessibilityLabel={`Agendamentos hoje: ${metricas.agendamentosHojeCount}, data ${infoHoje.formatada}`}
-                style={[
-                  styles.cardMetrica,
-                  {
-                    backgroundColor: tema.bgSurface,
-                    borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  },
-                ]}
-              >
-                <View style={styles.cardHeader}>
-                  <View
-                    style={[
-                      styles.iconeBoxMenor,
-                      { backgroundColor: tema.bgElevated },
-                    ]}
-                    accessible={false}
-                  >
-                    <Ionicons name="calendar-outline" size={18} color={tema.info} />
-                  </View>
-                  <Text
-                    style={[
-                      styles.cardTituloMenor,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                    ]}
-                  >
-                    Agendamentos Hoje
-                  </Text>
-                </View>
-
-                <Text
-                  style={[
-                    styles.valorMetrica,
-                    { color: tema.info, fontSize: tema.fontSize(26) },
-                  ]}
-                >
-                  {metricas.agendamentosHojeCount}
-                </Text>
-                {!config.modoCalmo && (
-                  <Text
-                    style={[
-                      styles.cardDetalheMenor,
-                      { color: tema.textMuted, fontSize: tema.fontSize(11) },
-                    ]}
-                  >
-                    Data: {infoHoje.formatada}
-                  </Text>
-                )}
-              </View>
-
-              <View
-                accessible
-                accessibilityLabel={`Clientes ativos: ${metricas.clientesAtivosCount}, base cadastrada`}
-                style={[
-                  styles.cardMetrica,
-                  {
-                    backgroundColor: tema.bgSurface,
-                    borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  },
-                ]}
-              >
-                <View style={styles.cardHeader}>
-                  <View
-                    style={[
-                      styles.iconeBoxMenor,
-                      { backgroundColor: tema.bgElevated },
-                    ]}
-                    accessible={false}
-                  >
-                    <Ionicons name="people-outline" size={18} color={tema.success} />
-                  </View>
-                  <Text
-                    style={[
-                      styles.cardTituloMenor,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                    ]}
-                  >
-                    Clientes Ativos
-                  </Text>
-                </View>
-
-                <Text
-                  style={[
-                    styles.valorMetrica,
-                    { color: tema.success, fontSize: tema.fontSize(26) },
-                  ]}
-                >
-                  {metricas.clientesAtivosCount}
-                </Text>
-                {!config.modoCalmo && (
-                  <Text
-                    style={[
-                      styles.cardDetalheMenor,
-                      { color: tema.textMuted, fontSize: tema.fontSize(11) },
-                    ]}
-                  >
-                    Base cadastrada
-                  </Text>
-                )}
-              </View>
-            </View>
-
-            <Text
-              accessibilityRole="header"
-              style={[
-                styles.secaoTitulo,
-                { color: tema.accent, fontSize: tema.fontSize(15) },
-              ]}
-            >
-              Gerenciamento Rápido
+          <View style={[styles.metricPill, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+            <Text style={[styles.metricNum, { color: tema.textPrimary, fontSize: tema.fontSize(19) }]}>
+              {metricas.servicosCount}
             </Text>
+            <Text style={[styles.metricTxt, { color: tema.textSecondary, fontSize: tema.fontSize(11) }]}>
+              Serviços
+            </Text>
+          </View>
 
+          <View style={[styles.metricPill, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+            <Text style={[styles.metricNum, { color: tema.textPrimary, fontSize: tema.fontSize(19) }]}>
+              {metricas.profissionaisCount}
+            </Text>
+            <Text style={[styles.metricTxt, { color: tema.textSecondary, fontSize: tema.fontSize(11) }]}>
+              Equipe
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.secaoHeader}>
+          <Text style={[styles.secaoTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(15) }]}>
+            Módulos do Sistema
+          </Text>
+          <Text style={{ color: tema.textSecondary, fontSize: tema.fontSize(12) }}>
+            {MODULOS.length} áreas
+          </Text>
+        </View>
+
+        <View style={styles.gridBento}>
+          {MODULOS.map((item) => (
             <TouchableOpacity
+              key={item.rota}
               hitSlop={tema.hitSlopPadrao}
               accessibilityRole="button"
-              accessibilityLabel="Gerenciar Usuários: Clientes, profissionais e níveis de acesso"
+              accessibilityLabel={`Abrir ${item.titulo}`}
+              activeOpacity={0.8}
               style={[
-                styles.atalhoCard,
+                styles.bentoCard,
                 {
-                  minHeight: tema.minTouchHeight,
                   backgroundColor: tema.bgSurface,
-                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  marginBottom: 10 + tema.espacoExtra,
+                  borderColor: bordaPadrao,
+                  minHeight: Math.max(96, tema.minTouchHeight),
                 },
               ]}
-              onPress={() => router.push('./gerenciar-usuarios')}
+              onPress={() => router.push(item.rota)}
             >
-              <View style={styles.atalhoEsquerda}>
-                <Ionicons name="people-circle-outline" size={22} color={tema.accent} accessible={false} />
-                <View style={{ flex: 1 }}>
-                  <Text
-                    style={[
-                      styles.atalhoTitulo,
-                      { color: tema.textPrimary, fontSize: tema.fontSize(15) },
-                    ]}
-                  >
-                    Gerenciar Usuários
-                  </Text>
-                  {!config.modoCalmo && (
-                    <Text
-                      style={[
-                        styles.atalhoSub,
-                        { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                      ]}
-                    >
-                      Clientes, profissionais e níveis de acesso
-                    </Text>
-                  )}
+              <View style={styles.bentoTopo}>
+                <View style={[styles.bentoIcone, { backgroundColor: tema.bgElevated }]}>
+                  <Ionicons name={item.icone} size={20} color={tema.accent} accessible={false} />
                 </View>
+                <Ionicons name="open-outline" size={15} color={tema.textMuted} accessible={false} />
               </View>
-              <Ionicons name="chevron-forward" size={20} color={tema.textSecondary} accessible={false} />
-            </TouchableOpacity>
 
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Catálogo e Equipe: Serviços, preços e profissionais do salão"
-              style={[
-                styles.atalhoCard,
-                {
-                  minHeight: tema.minTouchHeight,
-                  backgroundColor: tema.bgSurface,
-                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  marginBottom: 10 + tema.espacoExtra,
-                },
-              ]}
-              onPress={() => router.push('./catalogo-equipe')}
-            >
-              <View style={styles.atalhoEsquerda}>
-                <Ionicons name="sparkles-outline" size={22} color={tema.accent} accessible={false} />
-                <View style={{ flex: 1 }}>
+              <View>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.bentoTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(14) }]}
+                >
+                  {item.titulo}
+                </Text>
+                {!config.modoCalmo && (
                   <Text
-                    style={[
-                      styles.atalhoTitulo,
-                      { color: tema.textPrimary, fontSize: tema.fontSize(15) },
-                    ]}
+                    numberOfLines={1}
+                    style={[styles.bentoDesc, { color: tema.textSecondary, fontSize: tema.fontSize(11) }]}
                   >
-                    Catálogo e Equipe
+                    {item.desc}
                   </Text>
-                  {!config.modoCalmo && (
-                    <Text
-                      style={[
-                        styles.atalhoSub,
-                        { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                      ]}
-                    >
-                      Serviços, preços e profissionais do salão
-                    </Text>
-                  )}
-                </View>
+                )}
               </View>
-              <Ionicons name="chevron-forward" size={20} color={tema.textSecondary} accessible={false} />
             </TouchableOpacity>
-
-            {usuarioAtual?.email && !config.modoCalmo && (
-              <Text
-                style={[
-                  styles.rodapeSessao,
-                  { color: tema.textMuted, fontSize: tema.fontSize(11) },
-                ]}
-              >
-                Sessão admin: {usuarioAtual.email}
-              </Text>
-            )}
-          </>
-        )}
+          ))}
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  topBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 14,
-    borderBottomWidth: 1,
-  },
-  topEsquerda: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    flex: 1,
-  },
-  menuButton: {
-    padding: 4,
-  },
-  topSubtitulo: {},
-  topTitle: {
-    fontWeight: 'bold',
-  },
-  perfilButton: {
-    padding: 4,
-  },
-  content: {
-    padding: 20,
-  },
-  dataBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  dataBannerTexto: {
-    fontWeight: 'bold',
-  },
-  loadingBox: {
-    paddingVertical: 60,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 12,
-  },
-  loadingTexto: {},
-  cardDestaque: {
-    borderRadius: 16,
+  tela: { flex: 1, paddingHorizontal: 20 },
+  header: { flexDirection: 'row', alignItems: 'center', marginVertical: 14 },
+  menuButton: { justifyContent: 'center', alignItems: 'center', backgroundColor: 'transparent' },
+  headerTextos: { flex: 1, marginLeft: 12 },
+  tituloTopo: { fontWeight: 'bold', letterSpacing: 0.3 },
+  subtituloTopo: { marginTop: 2 },
+  content: { paddingTop: 2 },
+  heroCard: {
     padding: 18,
+    borderRadius: 20,
     borderWidth: 1,
   },
-  cardHeader: {
+  heroTopo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  heroBadgeRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
-    marginBottom: 10,
   },
-  iconeBox: {
-    width: 38,
-    height: 38,
-    borderRadius: 10,
+  heroIconeBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  cardLabel: {
-    fontWeight: '600',
+  heroLabel: { fontWeight: '600' },
+  statusPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
   },
-  valorDestaque: {
+  heroValor: {
     fontWeight: 'bold',
-    marginBottom: 4,
+    marginTop: 12,
+    letterSpacing: -0.4,
   },
-  cardDetalhe: {},
-  gridDois: {
+  metricasStrip: {
     flexDirection: 'row',
+    gap: 10,
   },
-  cardMetrica: {
+  metricPill: {
     flex: 1,
-    borderRadius: 14,
-    padding: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 10,
+    borderRadius: 16,
     borderWidth: 1,
-  },
-  iconeBoxMenor: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
     alignItems: 'center',
-    justifyContent: 'center',
   },
-  cardTituloMenor: {
-    fontWeight: '600',
-    flex: 1,
-  },
-  valorMetrica: {
-    fontWeight: 'bold',
-    marginBottom: 4,
-  },
-  cardDetalheMenor: {},
-  secaoTitulo: {
-    fontWeight: 'bold',
-    marginBottom: 12,
-  },
-  atalhoCard: {
+  metricNum: { fontWeight: 'bold' },
+  metricTxt: { marginTop: 2 },
+  secaoHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 15,
-    borderRadius: 12,
-    borderWidth: 1,
-  },
-  atalhoEsquerda: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    flex: 1,
-  },
-  atalhoTitulo: {
-    fontWeight: 'bold',
-  },
-  atalhoSub: {
     marginTop: 2,
   },
-  rodapeSessao: {
-    textAlign: 'center',
-    marginTop: 14,
+  secaoTitulo: { fontWeight: 'bold' },
+  gridBento: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 12,
   },
+  bentoCard: {
+    width: '48.3%',
+    padding: 14,
+    borderRadius: 18,
+    borderWidth: 1,
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  bentoTopo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  bentoIcone: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  bentoTitulo: { fontWeight: '700' },
+  bentoDesc: { marginTop: 2 },
 });

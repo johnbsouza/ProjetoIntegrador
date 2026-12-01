@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, onSnapshot } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -10,228 +10,232 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
+
+function formatarMoeda(valor) {
+  return `R$ ${(Number(valor) || 0).toFixed(2).replace('.', ',')}`;
+}
 
 export default function PacotesClienteScreen() {
   const router = useRouter();
   const { tema, config } = useAcessibilidade();
+
   const [pacotes, setPacotes] = useState([]);
   const [carregando, setCarregando] = useState(true);
 
   useEffect(() => {
-    async function carregarPacotes() {
-      try {
-        const snap = await getDocs(collection(db, 'pacotes'));
+    const unsubscribe = onSnapshot(
+      collection(db, 'pacotes'),
+      (snap) => {
         const lista = [];
         snap.forEach((docSnap) => {
           lista.push({ id: docSnap.id, ...docSnap.data() });
         });
         setPacotes(lista);
-      } catch (error) {
+        setCarregando(false);
+      },
+      (error) => {
         console.error('Erro ao carregar pacotes:', error);
-      } finally {
         setCarregando(false);
       }
-    }
-    carregarPacotes();
+    );
+
+    return () => unsubscribe();
   }, []);
 
-  function handleComprarEAgendar(item) {
+  function abrirPacoteParaAgendar(pacote) {
     router.push({
       pathname: '/(cliente)/agendar',
       params: {
-        pacoteId: item.id,
-        nomePacote: item.nome,
-        preco: String(item.preco || 0),
+        pacoteId: pacote.id,
+        nomePacote: pacote.nome,
+        preco: String(pacote.preco || 0),
         frequenciaSemanal: '1_por_semana',
       },
     });
   }
 
-  return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
+  function renderItem({ item }) {
+    const precoFormatado = formatarMoeda(item.preco);
+    const regraTexto =
+      item.sessoes === 4 || /4\s*sess/i.test(item.nome || '')
+        ? '1 sessão por semana (4 semanas)'
+        : 'Pacote promocional';
+
+    return (
       <View
         style={[
-          styles.header,
+          styles.card,
           {
             backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
+            borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
           },
         ]}
       >
-        <Text
-          accessibilityRole="header"
-          style={[
-            styles.headerTitulo,
-            { color: tema.textPrimary, fontSize: tema.fontSize(20) },
-          ]}
-        >
-          Pacotes Promocionais
-        </Text>
-        {!config.modoCalmo && (
+        <View style={styles.cardTopo}>
           <Text
             style={[
-              styles.headerSub,
-              { color: tema.accent, fontSize: tema.fontSize(13) },
+              styles.titulo,
+              { color: tema.textPrimary, fontSize: tema.fontSize(16), flex: 1 },
+            ]}
+          >
+            {item.nome}
+          </Text>
+          <Text
+            style={[
+              styles.preco,
+              { color: tema.accent, fontSize: tema.fontSize(16) },
+            ]}
+          >
+            {precoFormatado}
+          </Text>
+        </View>
+
+        <Text
+          style={[
+            styles.regra,
+            { color: tema.accent, fontSize: tema.fontSize(12) },
+          ]}
+        >
+          {regraTexto}
+        </Text>
+
+        {Boolean(item.descricao) && !config.modoCalmo && (
+          <Text
+            style={[
+              styles.descricao,
+              { color: tema.textSecondary, fontSize: tema.fontSize(13) },
+            ]}
+          >
+            {item.descricao}
+          </Text>
+        )}
+
+        <TouchableOpacity
+          hitSlop={tema.hitSlopPadrao}
+          accessibilityRole="button"
+          accessibilityLabel={`Comprar e agendar ${item.nome}, ${precoFormatado}`}
+          onPress={() => abrirPacoteParaAgendar(item)}
+          style={[
+            styles.btnComprar,
+            {
+              backgroundColor: tema.accent,
+              minHeight: tema.minTouchHeight,
+            },
+          ]}
+        >
+          <Ionicons name="calendar-outline" size={18} color={tema.textOnAccent} accessible={false} />
+          <Text
+            style={[
+              styles.btnComprarTexto,
+              { color: tema.textOnAccent, fontSize: tema.fontSize(14) },
+            ]}
+          >
+            Comprar e Agendar
+          </Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
+      {!config.modoCalmo && (
+        <View style={styles.subHeader}>
+          <Text
+            style={[
+              styles.subHeaderTexto,
+              { color: tema.accent, fontSize: tema.fontSize(12) },
             ]}
           >
             Pacotes de 4 sessões equivalem a 1 sessão por semana
           </Text>
-        )}
-      </View>
+        </View>
+      )}
 
       {carregando ? (
         <ActivityIndicator
-          color={tema.accent}
-          accessibilityLabel="Carregando pacotes promocionais"
-          style={{ marginTop: 40 }}
           size="large"
+          color={tema.accent}
+          accessibilityLabel="Carregando pacotes"
+          style={{ marginTop: 40 }}
         />
       ) : (
         <FlatList
           data={pacotes}
           keyExtractor={(item) => item.id}
+          renderItem={renderItem}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{
-            padding: 20,
-            paddingBottom: 88 + tema.espacoExtra,
-            gap: 12 + tema.espacoExtra,
+            padding: 16,
+            paddingTop: config.modoCalmo ? 16 : 8,
+            paddingBottom: 96 + tema.espacoExtra,
+            gap: 14 + tema.espacoExtra,
+            flexGrow: 1,
           }}
           ListEmptyComponent={
-            <Text
-              style={[
-                styles.textoVazio,
-                { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-              ]}
-            >
-              Nenhum pacote disponível no momento.
-            </Text>
-          }
-          renderItem={({ item }) => {
-            const precoFormatado = `R$ ${Number(item.preco || 0).toFixed(2).replace('.', ',')}`;
-            const regraSemanal =
-              item.sessoes === 4 || /4\s*sess/i.test(item.nome || '')
-                ? '1 sessão por semana (4 semanas)'
-                : 'Pacote promocional';
-
-            return (
-              <View
+            <View style={styles.vazioBox}>
+              <Ionicons name="gift-outline" size={46} color={tema.textMuted} accessible={false} />
+              <Text
                 style={[
-                  styles.card,
-                  {
-                    backgroundColor: tema.bgSurface,
-                    borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  },
+                  styles.vazioTitulo,
+                  { color: tema.textPrimary, fontSize: tema.fontSize(16) },
                 ]}
               >
-                <View style={styles.cardTopo}>
-                  <View style={{ flex: 1 }}>
-                    <Text
-                      style={[
-                        styles.cardTitulo,
-                        { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                      ]}
-                    >
-                      {item.nome}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.regraTexto,
-                        { color: tema.accent, fontSize: tema.fontSize(12) },
-                      ]}
-                    >
-                      {regraSemanal}
-                    </Text>
-                    {Boolean(item.descricao) && (
-                      <Text
-                        style={[
-                          styles.cardSub,
-                          { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                        ]}
-                      >
-                        {item.descricao}
-                      </Text>
-                    )}
-                  </View>
-                  <View style={{ alignItems: 'flex-end', marginLeft: 10 }}>
-                    <Text
-                      style={[
-                        styles.cardValor,
-                        { color: tema.accent, fontSize: tema.fontSize(16) },
-                      ]}
-                    >
-                      {precoFormatado}
-                    </Text>
-                  </View>
-                </View>
-
-                <TouchableOpacity
-                  hitSlop={tema.hitSlopPadrao}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Comprar e agendar ${item.nome}, valor ${precoFormatado}, ${regraSemanal}`}
-                  onPress={() => handleComprarEAgendar(item)}
-                  style={[
-                    styles.btnComprarAgendar,
-                    {
-                      backgroundColor: tema.accent,
-                      minHeight: tema.minTouchHeight,
-                    },
-                  ]}
-                >
-                  <Ionicons
-                    name="calendar-outline"
-                    size={18}
-                    color={tema.textOnAccent}
-                    accessible={false}
-                  />
-                  <Text
-                    style={[
-                      styles.btnComprarAgendarTexto,
-                      { color: tema.textOnAccent, fontSize: tema.fontSize(13) },
-                    ]}
-                  >
-                    Comprar e Agendar
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            );
-          }}
+                Nenhum pacote disponível no momento
+              </Text>
+            </View>
+          }
         />
       )}
-    </SafeAreaView>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  header: { padding: 20, borderBottomWidth: 1 },
-  headerTitulo: { fontWeight: 'bold' },
-  headerSub: { marginTop: 2 },
-  textoVazio: { textAlign: 'center', marginTop: 40 },
+  subHeader: {
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 4,
+  },
+  subHeaderTexto: {
+    fontWeight: '600',
+  },
   card: {
-    padding: 16,
     borderRadius: 14,
+    padding: 16,
     borderWidth: 1,
-    gap: 12,
+    gap: 8,
   },
   cardTopo: {
     flexDirection: 'row',
+    justifyContent: 'space-between',
     alignItems: 'flex-start',
+    gap: 10,
   },
-  cardTitulo: { fontWeight: 'bold' },
-  regraTexto: { fontWeight: '600', marginTop: 3 },
-  cardSub: { marginTop: 4 },
-  cardValor: { fontWeight: 'bold' },
-  btnComprarAgendar: {
-    borderRadius: 10,
-    paddingVertical: 11,
-    paddingHorizontal: 14,
+  titulo: { fontWeight: 'bold' },
+  preco: { fontWeight: 'bold' },
+  regra: { fontWeight: '600' },
+  descricao: { lineHeight: 19 },
+  btnComprar: {
+    borderRadius: 12,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
+    marginTop: 6,
   },
-  btnComprarAgendarTexto: { fontWeight: 'bold' },
+  btnComprarTexto: { fontWeight: 'bold' },
+  vazioBox: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    paddingVertical: 60,
+  },
+  vazioTitulo: { fontWeight: 'bold', textAlign: 'center' },
 });

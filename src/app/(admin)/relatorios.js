@@ -1,133 +1,168 @@
 import { Ionicons } from '@expo/vector-icons';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useNavigation } from 'expo-router';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
-export default function RelatoriosScreen() {
+export default function TelaRelatoriosAdmin() {
+  const navigation = useNavigation();
   const { tema, config } = useAcessibilidade();
 
+  const [agendamentos, setAgendamentos] = useState([]);
+  const [caixa, setCaixa] = useState([]);
+  const [despesas, setDespesas] = useState([]);
+
+  useEffect(() => {
+    const u1 = onSnapshot(collection(db, 'agendamentos'), (s) =>
+      setAgendamentos(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+    const u2 = onSnapshot(collection(db, 'caixa'), (s) =>
+      setCaixa(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+    const u3 = onSnapshot(collection(db, 'despesas'), (s) =>
+      setDespesas(s.docs.map((d) => ({ id: d.id, ...d.data() })))
+    );
+
+    return () => {
+      u1();
+      u2();
+      u3();
+    };
+  }, []);
+
+  function abrirMenuLateral() {
+    if (typeof navigation.openDrawer === 'function') {
+      navigation.openDrawer();
+    } else if (typeof navigation.dispatch === 'function') {
+      navigation.dispatch({ type: 'OPEN_DRAWER' });
+    }
+  }
+
+  const resumo = useMemo(() => {
+    const concluidos = agendamentos.filter(
+      (a) => String(a.status || '').toLowerCase() === 'concluido'
+    ).length;
+    const cancelados = agendamentos.filter(
+      (a) => String(a.status || '').toLowerCase() === 'cancelado'
+    ).length;
+    const entradas = caixa
+      .filter((c) => c.tipo !== 'saida')
+      .reduce((acc, c) => acc + Number(c.valor || 0), 0);
+    const saidas = caixa
+      .filter((c) => c.tipo === 'saida')
+      .reduce((acc, c) => acc + Number(c.valor || 0), 0);
+    const totalDespesas = despesas.reduce((acc, d) => acc + Number(d.valor || 0), 0);
+
+    return {
+      totalAgendamentos: agendamentos.length,
+      concluidos,
+      cancelados,
+      entradas,
+      saidas,
+      totalDespesas,
+      resultadoFinal: entradas - saidas - totalDespesas,
+    };
+  }, [agendamentos, caixa, despesas]);
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      <ScrollView
-        contentContainerStyle={[
-          styles.scrollContent,
-          { paddingBottom: 88 + tema.espacoExtra },
-        ]}
-        showsVerticalScrollIndicator={false}
-      >
-        <View
-          accessible
-          accessibilityLabel="Faturamento do Mês: R$ 28.450,00. +12% comparado ao mês anterior"
+    <SafeAreaView style={[styles.tela, { backgroundColor: tema.bgPrimary }]}>
+      <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
+
+      <View style={styles.header}>
+        <TouchableOpacity
+          hitSlop={tema.hitSlopPadrao}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir menu lateral"
           style={[
-            styles.summaryCard,
+            styles.menuButton,
             {
-              backgroundColor: tema.bgSurface,
-              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              marginBottom: 25 + tema.espacoExtra,
+              minWidth: tema.minTouchHeight,
+              minHeight: tema.minTouchHeight,
             },
           ]}
+          onPress={abrirMenuLateral}
         >
-          <Text
-            style={[
-              styles.summaryTitle,
-              { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-            ]}
-          >
-            Faturamento do Mês
-          </Text>
-          <Text
-            style={[
-              styles.summaryValue,
-              { color: tema.textPrimary, fontSize: tema.fontSize(36) },
-            ]}
-          >
-            R$ 28.450,00
-          </Text>
-          {!config.modoCalmo && (
-            <Text
-              style={[
-                styles.summarySub,
-                { color: tema.accent, fontSize: tema.fontSize(12) },
-              ]}
-            >
-              +12% comparado ao mês anterior
-            </Text>
-          )}
-        </View>
-
+          <Ionicons name="menu" size={24} color={tema.accent} accessible={false} />
+        </TouchableOpacity>
         <Text
           accessibilityRole="header"
-          style={[
-            styles.sectionTitle,
-            { color: tema.textPrimary, fontSize: tema.fontSize(18) },
-          ]}
+          style={[styles.tituloTopo, { color: tema.textPrimary, fontSize: tema.fontSize(20) }]}
         >
-          Desempenho por Categoria
+          Relatórios
         </Text>
+      </View>
 
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        contentContainerStyle={[
+          styles.content,
+          { paddingBottom: 88 + tema.espacoExtra, gap: 12 + tema.espacoExtra },
+        ]}
+      >
         <View
-          accessible
-          accessibilityLabel="Manicure e Unhas: R$ 16.200,00"
           style={[
             styles.card,
             {
               backgroundColor: tema.bgSurface,
               borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              marginBottom: 15 + tema.espacoExtra,
             },
           ]}
         >
-          <View style={styles.cardHeader}>
-            <Ionicons name="sparkles-outline" size={20} color={tema.accent} accessible={false} />
-            <Text
-              style={[
-                styles.cardTitle,
-                { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-              ]}
-            >
-              Manicure & Unhas
-            </Text>
-          </View>
+          <Text style={[styles.cardTitulo, { color: tema.accent, fontSize: tema.fontSize(16) }]}>
+            Resumo Financeiro
+          </Text>
+          <Text style={[styles.linha, { color: tema.textPrimary, fontSize: tema.fontSize(14) }]}>
+            Entradas no caixa: R$ {resumo.entradas.toFixed(2).replace('.', ',')}
+          </Text>
+          <Text style={[styles.linha, { color: tema.textSecondary, fontSize: tema.fontSize(14) }]}>
+            Saídas no caixa: R$ {resumo.saidas.toFixed(2).replace('.', ',')}
+          </Text>
+          <Text style={[styles.linha, { color: tema.danger, fontSize: tema.fontSize(14) }]}>
+            Total de despesas: R$ {resumo.totalDespesas.toFixed(2).replace('.', ',')}
+          </Text>
           <Text
             style={[
-              styles.cardValue,
-              { color: tema.accent, fontSize: tema.fontSize(20) },
+              styles.destaque,
+              {
+                color: resumo.resultadoFinal >= 0 ? tema.accent : tema.danger,
+                fontSize: tema.fontSize(17),
+              },
             ]}
           >
-            R$ 16.200,00
+            Resultado final: R$ {resumo.resultadoFinal.toFixed(2).replace('.', ',')}
           </Text>
         </View>
 
         <View
-          accessible
-          accessibilityLabel="Spa e Tratamentos: R$ 12.250,00"
           style={[
             styles.card,
             {
               backgroundColor: tema.bgSurface,
               borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              marginBottom: 15 + tema.espacoExtra,
             },
           ]}
         >
-          <View style={styles.cardHeader}>
-            <Ionicons name="flower-outline" size={20} color={tema.accent} accessible={false} />
-            <Text
-              style={[
-                styles.cardTitle,
-                { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-              ]}
-            >
-              Spa & Tratamentos
-            </Text>
-          </View>
-          <Text
-            style={[
-              styles.cardValue,
-              { color: tema.accent, fontSize: tema.fontSize(20) },
-            ]}
-          >
-            R$ 12.250,00
+          <Text style={[styles.cardTitulo, { color: tema.accent, fontSize: tema.fontSize(16) }]}>
+            Resumo de Atendimentos
+          </Text>
+          <Text style={[styles.linha, { color: tema.textPrimary, fontSize: tema.fontSize(14) }]}>
+            Total de agendamentos: {resumo.totalAgendamentos}
+          </Text>
+          <Text style={[styles.linha, { color: tema.textSecondary, fontSize: tema.fontSize(14) }]}>
+            Concluídos: {resumo.concluidos}
+          </Text>
+          <Text style={[styles.linha, { color: tema.textSecondary, fontSize: tema.fontSize(14) }]}>
+            Cancelados: {resumo.cancelados}
           </Text>
         </View>
       </ScrollView>
@@ -136,24 +171,13 @@ export default function RelatoriosScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  scrollContent: { padding: 20 },
-  summaryCard: {
-    borderRadius: 15,
-    padding: 25,
-    borderWidth: 1,
-    alignItems: 'center',
-  },
-  summaryTitle: { marginBottom: 8, fontWeight: 'bold' },
-  summaryValue: { fontWeight: 'bold', marginBottom: 5 },
-  summarySub: { fontWeight: 'bold' },
-  sectionTitle: { fontWeight: 'bold', marginBottom: 15 },
-  card: {
-    borderRadius: 12,
-    padding: 18,
-    borderWidth: 1,
-  },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 },
-  cardTitle: { fontWeight: 'bold' },
-  cardValue: { fontWeight: 'bold' },
+  tela: { flex: 1, paddingHorizontal: 20 },
+  header: { flexDirection: 'row', alignItems: 'center', marginVertical: 15 },
+  menuButton: { justifyContent: 'center', alignItems: 'center', backgroundColor: 'transparent' },
+  tituloTopo: { fontWeight: 'bold', marginLeft: 12, letterSpacing: 0.4 },
+  content: { paddingTop: 4 },
+  card: { padding: 18, borderRadius: 16, borderWidth: 1 },
+  cardTitulo: { fontWeight: 'bold', marginBottom: 10 },
+  linha: { marginBottom: 6 },
+  destaque: { fontWeight: 'bold', marginTop: 8 },
 });

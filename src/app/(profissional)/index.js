@@ -1,5 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
 import {
   collection,
   doc,
@@ -21,7 +20,6 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
@@ -65,7 +63,6 @@ function rotuloStatus(statusNormalizado) {
 }
 
 export default function AgendaProfissionalScreen() {
-  const router = useRouter();
   const { tema, config } = useAcessibilidade();
   const usuarioAtual = auth.currentUser;
 
@@ -126,7 +123,6 @@ export default function AgendaProfissionalScreen() {
     }
 
     setCarregando(true);
-
     const mapDocs = new Map();
 
     function publicarResultados() {
@@ -225,7 +221,7 @@ export default function AgendaProfissionalScreen() {
       });
     } catch (error) {
       console.error('Erro ao concluir serviço:', error);
-      Alert.alert('Erro', 'Não foi possível atualizar o status para concluído.');
+      Alert.alert('Erro', 'Não foi possível atualizar o estado para concluído.');
     } finally {
       setProcessandoId(null);
     }
@@ -350,12 +346,7 @@ export default function AgendaProfissionalScreen() {
           {nomeServicoExibido}
         </Text>
 
-        <View
-          style={[
-            styles.cardRodape,
-            { borderTopColor: tema.borderSubtle },
-          ]}
-        >
+        <View style={[styles.cardRodape, { borderTopColor: tema.borderSubtle }]}>
           <Text
             style={[
               styles.precoTexto,
@@ -419,85 +410,32 @@ export default function AgendaProfissionalScreen() {
   }
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
+    <View style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
       <View
+        accessible
+        accessibilityLabel={`Olá, ${nomeProfissional}. Data de hoje: ${infoHoje.diaSemana}, ${infoHoje.formatada}`}
         style={[
-          styles.topBar,
+          styles.dataBanner,
           {
             backgroundColor: tema.bgSurface,
             borderBottomColor: tema.borderSubtle,
           },
         ]}
       >
-        <View>
-          {!config.modoCalmo && (
-            <Text
-              style={[
-                styles.topSubtitulo,
-                { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-              ]}
-            >
-              Olá, {nomeProfissional}
-            </Text>
-          )}
-          <Text
-            accessibilityRole="header"
-            style={[
-              styles.topTitle,
-              { color: tema.textPrimary, fontSize: tema.fontSize(19) },
-            ]}
-          >
-            Agenda de Hoje
-          </Text>
-        </View>
-
-        <TouchableOpacity
-          hitSlop={tema.hitSlopPadrao}
-          accessibilityRole="button"
-          accessibilityLabel="Meu perfil"
-          onPress={() => router.push('./perfil')}
-          style={[
-            styles.perfilButton,
-            {
-              minWidth: tema.minTouchHeight,
-              minHeight: tema.minTouchHeight,
-              alignItems: 'center',
-              justifyContent: 'center',
-            },
-          ]}
-        >
-          <Ionicons name="person-circle-outline" size={28} color={tema.accent} />
-        </TouchableOpacity>
-      </View>
-
-      <View
-        accessible
-        accessibilityLabel={`Data de hoje: ${infoHoje.diaSemana}, ${infoHoje.formatada}`}
-        style={[
-          styles.dataBanner,
-          {
-            backgroundColor: tema.bgElevated,
-            borderBottomColor: tema.borderSubtle,
-          },
-        ]}
-      >
         <Ionicons name="calendar-outline" size={18} color={tema.accent} accessible={false} />
         <Text
+          numberOfLines={1}
           style={[
             styles.dataBannerTexto,
             { color: tema.accent, fontSize: tema.fontSize(13) },
           ]}
         >
+          {!config.modoCalmo ? `Olá, ${nomeProfissional} • ` : ''}
           {infoHoje.diaSemana}, {infoHoje.formatada}
         </Text>
       </View>
 
-      <View
-        style={[
-          styles.resumoGrid,
-          { gap: 10 + tema.espacoExtra },
-        ]}
-      >
+      <View style={[styles.resumoGrid, { gap: 10 + tema.espacoExtra }]}>
         <View
           accessible
           accessibilityLabel={`Total Hoje: ${resumoDia.total}`}
@@ -526,6 +464,7 @@ export default function AgendaProfissionalScreen() {
             Total Hoje
           </Text>
         </View>
+
         <View
           accessible
           accessibilityLabel={`Confirmados: ${resumoDia.confirmados}`}
@@ -554,6 +493,7 @@ export default function AgendaProfissionalScreen() {
             Confirmados
           </Text>
         </View>
+
         <View
           accessible
           accessibilityLabel={`Concluídos: ${resumoDia.concluidos}`}
@@ -593,7 +533,7 @@ export default function AgendaProfissionalScreen() {
               { color: tema.textSecondary, fontSize: tema.fontSize(14) },
             ]}
           >
-            Carregando atendimentos de hoje...
+            A carregar atendimentos de hoje...
           </Text>
         </View>
       ) : !usuarioAtual ? (
@@ -613,7 +553,7 @@ export default function AgendaProfissionalScreen() {
               { color: tema.textSecondary, fontSize: tema.fontSize(14) },
             ]}
           >
-            Faça login na conta profissional para visualizar os atendimentos do dia.
+            Inicie sessão na conta profissional para visualizar os atendimentos do dia.
           </Text>
         </View>
       ) : (
@@ -624,7 +564,7 @@ export default function AgendaProfissionalScreen() {
           contentContainerStyle={[
             styles.listaContent,
             {
-              paddingBottom: 88 + tema.espacoExtra,
+              paddingBottom: 96 + tema.espacoExtra,
               gap: 14 + tema.espacoExtra,
             },
           ]}
@@ -654,13 +594,13 @@ export default function AgendaProfissionalScreen() {
                   { color: tema.textSecondary, fontSize: tema.fontSize(14) },
                 ]}
               >
-                Você não possui agendamentos designados para {infoHoje.formatada}.
+                Não possui agendamentos designados para {infoHoje.formatada}.
               </Text>
             </View>
           }
         />
       )}
-    </SafeAreaView>
+    </View>
   );
 }
 
@@ -668,36 +608,21 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  topBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 14,
-    paddingBottom: 14,
-    borderBottomWidth: 1,
-  },
-  topSubtitulo: {},
-  topTitle: {
-    fontWeight: 'bold',
-  },
-  perfilButton: {
-    padding: 4,
-  },
   dataBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 20,
-    paddingVertical: 10,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     borderBottomWidth: 1,
   },
   dataBannerTexto: {
     fontWeight: 'bold',
+    flex: 1,
   },
   resumoGrid: {
     flexDirection: 'row',
-    paddingHorizontal: 20,
+    paddingHorizontal: 16,
     paddingTop: 14,
     paddingBottom: 6,
   },
@@ -717,7 +642,7 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   listaContent: {
-    padding: 20,
+    padding: 16,
     flexGrow: 1,
   },
   card: {

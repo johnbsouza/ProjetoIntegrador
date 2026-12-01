@@ -1,177 +1,184 @@
 import { Ionicons } from '@expo/vector-icons';
-import { collection, getDocs, query, where } from 'firebase/firestore';
-import { useEffect, useState } from 'react';
+import { useNavigation } from 'expo-router';
+import { collection, onSnapshot } from 'firebase/firestore';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Image,
+  StatusBar,
   StyleSheet,
   Text,
+  TextInput,
+  TouchableOpacity,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
-export default function AdminClientesScreen() {
+export default function TelaClientes() {
+  const navigation = useNavigation();
   const { tema, config } = useAcessibilidade();
   const [clientes, setClientes] = useState([]);
+  const [busca, setBusca] = useState('');
   const [carregando, setCarregando] = useState(true);
 
   useEffect(() => {
-    carregarClientes();
+    const unsubscribe = onSnapshot(
+      collection(db, 'usuarios'),
+      (snapshot) => {
+        const lista = [];
+        snapshot.forEach((docSnap) => {
+          const dados = docSnap.data();
+          const nivel = String(dados.nivelAcesso || 'cliente').toLowerCase();
+          if (nivel === 'cliente') {
+            lista.push({ id: docSnap.id, ...dados });
+          }
+        });
+        lista.sort((a, b) => String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'));
+        setClientes(lista);
+        setCarregando(false);
+      },
+      (error) => {
+        console.error('Erro ao buscar clientes:', error);
+        setCarregando(false);
+      }
+    );
+
+    return () => unsubscribe();
   }, []);
 
-  async function carregarClientes() {
-    setCarregando(true);
-    try {
-      const q = query(collection(db, 'usuarios'), where('nivelAcesso', '==', 'cliente'));
-      const querySnapshot = await getDocs(q);
-      const lista = [];
-      querySnapshot.forEach((docSnap) => {
-        lista.push({ id: docSnap.id, ...docSnap.data() });
-      });
-      setClientes(lista);
-    } catch (error) {
-      console.error('Erro ao carregar clientes:', error);
-    } finally {
-      setCarregando(false);
+  function abrirMenuLateral() {
+    if (typeof navigation.openDrawer === 'function') {
+      navigation.openDrawer();
+    } else if (typeof navigation.dispatch === 'function') {
+      navigation.dispatch({ type: 'OPEN_DRAWER' });
     }
   }
 
+  const clientesFiltrados = useMemo(() => {
+    const termo = busca.trim().toLowerCase();
+    if (!termo) return clientes;
+    return clientes.filter((c) => {
+      const nomeMatch = String(c.nome || '').toLowerCase().includes(termo);
+      const emailMatch = String(c.email || '').toLowerCase().includes(termo);
+      const telMatch = String(c.telefone || '').toLowerCase().includes(termo);
+      return nomeMatch || emailMatch || telMatch;
+    });
+  }, [busca, clientes]);
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
+    <SafeAreaView style={[styles.tela, { backgroundColor: tema.bgPrimary }]}>
+      <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
+
+      <View style={styles.header}>
+        <TouchableOpacity
+          hitSlop={tema.hitSlopPadrao}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir menu lateral"
+          style={[
+            styles.menuButton,
+            {
+              minWidth: tema.minTouchHeight,
+              minHeight: tema.minTouchHeight,
+            },
+          ]}
+          onPress={abrirMenuLateral}
+        >
+          <Ionicons name="menu" size={24} color={tema.accent} accessible={false} />
+        </TouchableOpacity>
+
+        <View style={{ flex: 1, marginLeft: 12 }}>
+          <Text
+            accessibilityRole="header"
+            style={[
+              styles.tituloTopo,
+              { color: tema.textPrimary, fontSize: tema.fontSize(20) },
+            ]}
+          >
+            Contatos de Clientes
+          </Text>
+          {!config.modoCalmo && (
+            <Text style={[styles.subtituloTopo, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+              Lista de clientes registrados na plataforma
+            </Text>
+          )}
+        </View>
+      </View>
+
       <View
         style={[
-          styles.header,
+          styles.buscaBox,
           {
             backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
+            borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+            minHeight: tema.minTouchHeight,
           },
         ]}
       >
-        <Text
-          accessibilityRole="header"
-          style={[
-            styles.headerTitulo,
-            { color: tema.textPrimary, fontSize: tema.fontSize(20) },
-          ]}
-        >
-          Contatos de Clientes
-        </Text>
-        {!config.modoCalmo && (
-          <Text
-            style={[
-              styles.headerSub,
-              { color: tema.accent, fontSize: tema.fontSize(13) },
-            ]}
-          >
-            Lista de clientes registados na plataforma
-          </Text>
-        )}
+        <Ionicons name="search" size={18} color={tema.textMuted} style={{ marginRight: 10 }} accessible={false} />
+        <TextInput
+          accessibilityLabel="Buscar cliente por nome, e-mail ou telefone"
+          style={[styles.buscaInput, { color: tema.textPrimary, fontSize: tema.fontSize(15) }]}
+          placeholder="Buscar cliente..."
+          placeholderTextColor={tema.textMuted}
+          value={busca}
+          onChangeText={setBusca}
+        />
       </View>
 
       {carregando ? (
-        <ActivityIndicator
-          color={tema.accent}
-          accessibilityLabel="Carregando lista de clientes"
-          style={{ marginTop: 40 }}
-        />
+        <ActivityIndicator color={tema.accent} style={{ marginTop: 40 }} />
       ) : (
         <FlatList
-          data={clientes}
+          data={clientesFiltrados}
           keyExtractor={(item) => item.id}
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={{
-            padding: 20,
-            paddingBottom: 88 + tema.espacoExtra,
-            gap: 12 + tema.espacoExtra,
-          }}
+          contentContainerStyle={[
+            styles.lista,
+            { paddingBottom: 88 + tema.espacoExtra, gap: 12 + tema.espacoExtra },
+          ]}
           ListEmptyComponent={
-            <Text
-              style={[
-                styles.textoVazio,
-                { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-              ]}
-            >
-              Nenhum cliente encontrado.
+            <Text style={[styles.vazioTexto, { color: tema.textSecondary, fontSize: tema.fontSize(14) }]}>
+              Nenhuma cliente encontrada.
             </Text>
           }
           renderItem={({ item }) => {
-            const inicial = item.nome ? item.nome.charAt(0).toUpperCase() : 'C';
-            const nomeExibicao = item.nome || 'Cliente sem nome';
-            const emailExibicao = item.email || 'E-mail não informado';
-            const telefoneExibicao = item.telefone || 'Sem telefone';
-
+            const nomeCliente = item.nome || 'Cliente';
+            const inicial = nomeCliente.charAt(0).toUpperCase();
             return (
               <View
-                accessible
-                accessibilityLabel={`Cliente ${nomeExibicao}, e-mail ${emailExibicao}, telefone ${telefoneExibicao}`}
                 style={[
-                  styles.cardCliente,
+                  styles.card,
                   {
                     backgroundColor: tema.bgSurface,
                     borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
                   },
                 ]}
               >
-                <View
-                  style={[
-                    styles.avatarContainer,
-                    { backgroundColor: tema.accent },
-                  ]}
-                >
-                  {item.fotoPerfil ? (
-                    <Image
-                      source={{ uri: item.fotoPerfil }}
-                      accessibilityLabel={`Foto de perfil de ${nomeExibicao}`}
-                      style={styles.avatarImage}
-                    />
-                  ) : (
-                    <Text
-                      style={[
-                        styles.avatarText,
-                        { color: tema.textOnAccent, fontSize: tema.fontSize(20) },
-                      ]}
-                    >
-                      {inicial}
-                    </Text>
-                  )}
+                <View style={[styles.avatar, { backgroundColor: tema.accent }]}>
+                  <Text style={{ color: tema.textOnAccent, fontWeight: 'bold', fontSize: tema.fontSize(18) }}>
+                    {inicial}
+                  </Text>
                 </View>
 
-                <View style={styles.infoBox}>
-                  <Text
-                    style={[
-                      styles.nomeCliente,
-                      { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                    ]}
-                  >
-                    {nomeExibicao}
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.nomeTexto, { color: tema.textPrimary, fontSize: tema.fontSize(16) }]}>
+                    {nomeCliente}
                   </Text>
-                  <Text
-                    style={[
-                      styles.emailCliente,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                    ]}
-                  >
-                    {emailExibicao}
-                  </Text>
-                  <View style={styles.telefoneRow}>
-                    <Ionicons
-                      name="call-outline"
-                      size={13}
-                      color={tema.accent}
-                      accessible={false}
-                    />
-                    <Text
-                      style={[
-                        styles.telefoneCliente,
-                        { color: tema.accent, fontSize: tema.fontSize(12) },
-                      ]}
-                    >
-                      {telefoneExibicao}
+                  {Boolean(item.email) && (
+                    <Text style={[styles.infoTexto, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+                      {item.email}
                     </Text>
-                  </View>
+                  )}
+                  {Boolean(item.telefone) && (
+                    <View style={styles.telRow}>
+                      <Ionicons name="call-outline" size={13} color={tema.accent} accessible={false} />
+                      <Text style={[styles.telTexto, { color: tema.accent, fontSize: tema.fontSize(12) }]}>
+                        {item.telefone}
+                      </Text>
+                    </View>
+                  )}
                 </View>
               </View>
             );
@@ -183,37 +190,39 @@ export default function AdminClientesScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  header: { padding: 20, borderBottomWidth: 1 },
-  headerTitulo: { fontWeight: 'bold' },
-  headerSub: { marginTop: 2 },
-  textoVazio: { textAlign: 'center', marginTop: 40 },
-  cardCliente: {
+  tela: { flex: 1, paddingHorizontal: 20 },
+  header: { flexDirection: 'row', alignItems: 'center', marginVertical: 15 },
+  menuButton: { justifyContent: 'center', alignItems: 'center', backgroundColor: 'transparent' },
+  tituloTopo: { fontWeight: 'bold', letterSpacing: 0.4 },
+  subtituloTopo: { marginTop: 2 },
+  buscaBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    padding: 15,
     borderRadius: 14,
     borderWidth: 1,
+    paddingHorizontal: 14,
+    marginBottom: 16,
   },
-  avatarContainer: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
-    justifyContent: 'center',
-    alignItems: 'center',
-    marginRight: 15,
-    overflow: 'hidden',
-  },
-  avatarImage: { width: 50, height: 50, borderRadius: 25 },
-  avatarText: { fontWeight: 'bold' },
-  infoBox: { flex: 1 },
-  nomeCliente: { fontWeight: 'bold' },
-  emailCliente: { marginTop: 2 },
-  telefoneRow: {
+  buscaInput: { flex: 1 },
+  lista: {},
+  vazioTexto: { textAlign: 'center', marginTop: 36 },
+  card: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    marginTop: 4,
+    padding: 16,
+    borderRadius: 16,
+    borderWidth: 1,
   },
-  telefoneCliente: {},
+  avatar: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 14,
+  },
+  nomeTexto: { fontWeight: 'bold' },
+  infoTexto: { marginTop: 2 },
+  telRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 4 },
+  telTexto: { fontWeight: '600' },
 });

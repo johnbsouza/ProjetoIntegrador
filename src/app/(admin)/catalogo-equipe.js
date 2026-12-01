@@ -1,22 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
+import { useNavigation } from 'expo-router';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   addDoc,
   collection,
-  deleteDoc,
   doc,
   onSnapshot,
-  query,
   serverTimestamp,
   updateDoc,
-  where,
 } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  FlatList,
   Modal,
-  ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -24,178 +23,183 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { db } from '../../config/firebase';
+import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
-function formatarMoeda(valor) {
-  const numero = Number(valor) || 0;
-  return `R$ ${numero.toFixed(2).replace('.', ',')}`;
+function formatarMoedaInput(valor) {
+  const apenasNumeros = String(valor || '').replace(/\D/g, '');
+  const numero = Number(apenasNumeros) / 100;
+  return numero.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
-function parsePreco(texto) {
-  const limpo = String(texto || '')
-    .replace('R$', '')
-    .replace(/\s/g, '')
-    .replace(',', '.');
-  const num = Number(limpo);
-  return Number.isFinite(num) && num >= 0 ? num : NaN;
+function formatarNumeroParaMoeda(valorNumerico) {
+  const centavos = Math.round(Number(valorNumerico || 0) * 100);
+  return (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
 }
 
-function parseComissao(texto) {
-  const limpo = String(texto || '').replace('%', '').replace(',', '.').trim();
-  const num = Number(limpo);
-  if (!Number.isFinite(num) || num < 0 || num > 100) return NaN;
-  return num;
-}
-
-export default function CatalogoEquipeAdminScreen() {
-  const router = useRouter();
+export default function TelaCatalogoEquipeAdmin() {
+  const navigation = useNavigation();
   const { tema, config } = useAcessibilidade();
 
-  const [abaAtiva, setAbaAtiva] = useState('servicos');
+  const [abaAtiva, setAbaAtiva] = useState('profissionais');
   const [busca, setBusca] = useState('');
-
   const [servicos, setServicos] = useState([]);
-  const [carregandoServicos, setCarregandoServicos] = useState(true);
+  const [profissionais, setProfissionais] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+
+  const [inputsComissao, setInputsComissao] = useState({});
+  const [salvandoId, setSalvandoId] = useState(null);
+
   const [modalServicoVisivel, setModalServicoVisivel] = useState(false);
   const [servicoEditando, setServicoEditando] = useState(null);
   const [nomeServico, setNomeServico] = useState('');
-  const [precoServico, setPrecoServico] = useState('');
-  const [duracaoServico, setDuracaoServico] = useState('45');
-  const [categoriaServico, setCategoriaServico] = useState('Esmalteria');
-  const [ativoServico, setAtivoServico] = useState(true);
+  const [categoriaServico, setCategoriaServico] = useState('');
+  const [duracaoServico, setDuracaoServico] = useState('');
+  const [valorServicoFormatado, setValorServicoFormatado] = useState('');
   const [salvandoServico, setSalvandoServico] = useState(false);
 
-  const [profissionais, setProfissionais] = useState([]);
-  const [carregandoProfissionais, setCarregandoProfissionais] = useState(true);
-  const [modalProfVisivel, setModalProfVisivel] = useState(false);
-  const [profEditando, setProfEditando] = useState(null);
-  const [nomeProf, setNomeProf] = useState('');
-  const [emailProf, setEmailProf] = useState('');
-  const [telefoneProf, setTelefoneProf] = useState('');
-  const [especialidadeProf, setEspecialidadeProf] = useState('');
-  const [comissaoProf, setComissaoProf] = useState('50');
-  const [ativoProf, setAtivoProf] = useState(true);
-  const [salvandoProf, setSalvandoProf] = useState(false);
-
-  const [excluindoId, setExcluindoId] = useState(null);
+  const [profSimulador, setProfSimulador] = useState(null);
+  const [valorSimulacao, setValorSimulacao] = useState('100,00');
+  const [percentualSimulacao, setPercentualSimulacao] = useState('');
 
   useEffect(() => {
-    setCarregandoServicos(true);
-    const unsubServicos = onSnapshot(
-      collection(db, 'servicos'),
-      (snapshot) => {
-        const lista = [];
-        snapshot.forEach((docSnap) => {
-          lista.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        lista.sort((a, b) => (a.nome || '').localeCompare(b.nome || ''));
-        setServicos(lista);
-        setCarregandoServicos(false);
-      },
-      (error) => {
-        console.error('Erro ao carregar serviços:', error);
-        Alert.alert('Erro', 'Não foi possível carregar os serviços.');
-        setCarregandoServicos(false);
-      }
-    );
+    let unsubServicos = null;
+    let unsubUsuarios = null;
 
-    setCarregandoProfissionais(true);
-    const qProf = query(
-      collection(db, 'usuarios'),
-      where('nivelAcesso', '==', 'profissional')
-    );
-
-    const unsubProf = onSnapshot(
-      qProf,
-      (snapshot) => {
-        const lista = [];
-        snapshot.forEach((docSnap) => {
-          lista.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        lista.sort((a, b) => (a.nome || '').localeCompare(b.nome || ''));
-        setProfissionais(lista);
-        setCarregandoProfissionais(false);
-      },
-      (error) => {
-        console.error('Erro ao carregar profissionais:', error);
-        Alert.alert('Erro', 'Não foi possível carregar a equipe de profissionais.');
-        setCarregandoProfissionais(false);
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      if (unsubServicos) {
+        unsubServicos();
+        unsubServicos = null;
       }
-    );
+      if (unsubUsuarios) {
+        unsubUsuarios();
+        unsubUsuarios = null;
+      }
+
+      if (!user) {
+        setServicos([]);
+        setProfissionais([]);
+        setCarregando(false);
+        return;
+      }
+
+      setCarregando(true);
+
+      unsubServicos = onSnapshot(
+        collection(db, 'servicos'),
+        (snapshot) => {
+          const lista = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+          lista.sort((a, b) => (a.nome || '').localeCompare(b.nome || ''));
+          setServicos(lista);
+          setCarregando(false);
+        },
+        (erro) => {
+          if (erro.code !== 'permission-denied') {
+            console.error('Erro ao buscar serviços:', erro);
+          }
+          setCarregando(false);
+        }
+      );
+
+      unsubUsuarios = onSnapshot(
+        collection(db, 'usuarios'),
+        (snapshot) => {
+          const listaProf = [];
+          snapshot.forEach((docSnap) => {
+            const dados = docSnap.data();
+            if (dados.nivelAcesso === 'profissional') {
+              listaProf.push({
+                id: docSnap.id,
+                nome: dados.nome || dados.email || 'Profissional',
+                email: dados.email || '',
+                especialidade: dados.especialidade || 'Geral',
+                comissaoPadrao: Number(dados.comissaoPadrao ?? dados.comissao ?? 0),
+              });
+            }
+          });
+          listaProf.sort((a, b) => a.nome.localeCompare(b.nome));
+          setProfissionais(listaProf);
+          setCarregando(false);
+        },
+        (erro) => {
+          if (erro.code !== 'permission-denied') {
+            console.error('Erro ao buscar profissionais:', erro);
+          }
+          setCarregando(false);
+        }
+      );
+    });
 
     return () => {
-      unsubServicos();
-      unsubProf();
+      if (unsubServicos) unsubServicos();
+      if (unsubUsuarios) unsubUsuarios();
+      unsubAuth();
     };
   }, []);
 
-  const servicosFiltrados = useMemo(() => {
-    const termo = busca.trim().toLowerCase();
-    if (!termo) return servicos;
-    return servicos.filter((s) => {
-      const alvo = `${s.nome || ''} ${s.categoria || ''}`.toLowerCase();
-      return alvo.includes(termo);
-    });
-  }, [servicos, busca]);
-
-  const profissionaisFiltrados = useMemo(() => {
-    const termo = busca.trim().toLowerCase();
-    if (!termo) return profissionais;
-    return profissionais.filter((p) => {
-      const alvo = `${p.nome || ''} ${p.especialidade || ''} ${p.email || ''}`.toLowerCase();
-      return alvo.includes(termo);
-    });
-  }, [profissionais, busca]);
+  function abrirMenuLateral() {
+    if (typeof navigation.openDrawer === 'function') {
+      navigation.openDrawer();
+    } else if (typeof navigation.dispatch === 'function') {
+      navigation.dispatch({ type: 'OPEN_DRAWER' });
+    }
+  }
 
   function abrirModalNovoServico() {
     setServicoEditando(null);
     setNomeServico('');
-    setPrecoServico('');
-    setDuracaoServico('45');
-    setCategoriaServico('Esmalteria');
-    setAtivoServico(true);
+    setCategoriaServico('');
+    setDuracaoServico('');
+    setValorServicoFormatado('');
     setModalServicoVisivel(true);
   }
 
-  function abrirModalEditarServico(item) {
-    setServicoEditando(item);
-    setNomeServico(item.nome || '');
-    setPrecoServico(item.preco !== undefined ? String(item.preco) : '');
-    setDuracaoServico(item.duracaoMin !== undefined ? String(item.duracaoMin) : '45');
-    setCategoriaServico(item.categoria || 'Esmalteria');
-    setAtivoServico(item.ativo !== false);
+  function abrirModalEditarServico(servico) {
+    setServicoEditando(servico);
+    setNomeServico(servico.nome || '');
+    setCategoriaServico(servico.categoria || '');
+    setDuracaoServico(servico.duracao ? String(servico.duracao) : '');
+    setValorServicoFormatado(formatarNumeroParaMoeda(servico.preco ?? servico.valor ?? 0));
     setModalServicoVisivel(true);
+  }
+
+  function fecharModalServico() {
+    setModalServicoVisivel(false);
+    setServicoEditando(null);
+    setNomeServico('');
+    setCategoriaServico('');
+    setDuracaoServico('');
+    setValorServicoFormatado('');
   }
 
   async function salvarServico() {
-    const nomeLimpo = nomeServico.trim();
-    const precoNum = parsePreco(precoServico);
-    const duracaoNum = Number(duracaoServico) || 30;
-    const categoriaLimpa = categoriaServico.trim() || 'Geral';
+    const valorNum = Number(valorServicoFormatado.replace(/[^\d]/g, '')) / 100;
+    const duracaoNum = Number(String(duracaoServico || '0').replace(/\D/g, ''));
 
-    if (!nomeLimpo) {
-      Alert.alert('Atenção', 'Informe o nome do serviço.');
+    if (!nomeServico.trim()) {
+      Alert.alert('Nome obrigatório', 'Informe o nome do serviço.');
       return;
     }
-    if (Number.isNaN(precoNum)) {
-      Alert.alert('Atenção', 'Informe um preço válido (ex.: 45 ou 45,00).');
+    if (!Number.isFinite(valorNum) || valorNum <= 0) {
+      Alert.alert('Valor inválido', 'Informe um valor maior que zero.');
       return;
     }
 
     setSalvandoServico(true);
     try {
       const payload = {
-        nome: nomeLimpo,
-        preco: precoNum,
-        duracaoMin: duracaoNum > 0 ? duracaoNum : 30,
-        categoria: categoriaLimpa,
-        ativo: ativoServico,
-        atualizadoEm: serverTimestamp(),
+        nome: nomeServico.trim(),
+        categoria: categoriaServico.trim(),
+        duracao: duracaoNum > 0 ? duracaoNum : null,
+        preco: valorNum,
+        valor: valorNum,
       };
 
-      if (servicoEditando?.id) {
-        await updateDoc(doc(db, 'servicos', servicoEditando.id), payload);
+      if (servicoEditando) {
+        await updateDoc(doc(db, 'servicos', servicoEditando.id), {
+          ...payload,
+          atualizadoEm: serverTimestamp(),
+        });
       } else {
         await addDoc(collection(db, 'servicos'), {
           ...payload,
@@ -203,240 +207,159 @@ export default function CatalogoEquipeAdminScreen() {
         });
       }
 
-      setModalServicoVisivel(false);
+      fecharModalServico();
     } catch (error) {
-      console.error('Erro ao salvar serviço:', error);
-      Alert.alert('Erro', 'Não foi possível salvar o serviço.');
+      console.error('Erro ao guardar serviço:', error);
+      Alert.alert('Erro', 'Não foi possível guardar o serviço.');
     } finally {
       setSalvandoServico(false);
     }
   }
 
-  function confirmarExcluirServico(item) {
-    Alert.alert(
-      'Excluir Serviço',
-      `Deseja remover "${item.nome || 'Serviço'}" do catálogo?`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Excluir',
-          style: 'destructive',
-          onPress: async () => {
-            setExcluindoId(item.id);
-            try {
-              await deleteDoc(doc(db, 'servicos', item.id));
-            } catch (error) {
-              console.error('Erro ao excluir serviço:', error);
-              Alert.alert('Erro', 'Não foi possível excluir o serviço.');
-            } finally {
-              setExcluindoId(null);
-            }
-          },
-        },
-      ]
-    );
-  }
+  async function atualizarComissaoProfissional(prof) {
+    const bruto = String(inputsComissao[prof.id] ?? '').replace(',', '.').replace(/[^\d.]/g, '');
+    const novaComissao = Number(bruto);
 
-  function abrirModalNovoProfissional() {
-    setProfEditando(null);
-    setNomeProf('');
-    setEmailProf('');
-    setTelefoneProf('');
-    setEspecialidadeProf('Manicure & Pedicure');
-    setComissaoProf('50');
-    setAtivoProf(true);
-    setModalProfVisivel(true);
-  }
-
-  function abrirModalEditarProfissional(item) {
-    setProfEditando(item);
-    setNomeProf(item.nome || '');
-    setEmailProf(item.email || '');
-    setTelefoneProf(item.telefone || '');
-    setEspecialidadeProf(item.especialidade || '');
-    const comissaoAtual = item.percentualComissao ?? item.comissao ?? 50;
-    setComissaoProf(String(comissaoAtual));
-    setAtivoProf(item.ativo !== false);
-    setModalProfVisivel(true);
-  }
-
-  async function salvarProfissional() {
-    const nomeLimpo = nomeProf.trim();
-    const emailLimpo = emailProf.trim().toLowerCase();
-    const telefoneLimpo = telefoneProf.trim();
-    const especialidadeLimpa = especialidadeProf.trim() || 'Profissional de Beleza';
-    const comissaoNum = parseComissao(comissaoProf);
-
-    if (!nomeLimpo) {
-      Alert.alert('Atenção', 'Informe o nome da profissional.');
-      return;
-    }
-    if (Number.isNaN(comissaoNum)) {
-      Alert.alert('Atenção', 'Informe uma comissão válida entre 0 e 100%.');
+    if (!bruto || !Number.isFinite(novaComissao) || novaComissao < 0 || novaComissao > 100) {
+      Alert.alert('Percentual inválido', 'Informe uma comissão entre 0% e 100%.');
       return;
     }
 
-    setSalvandoProf(true);
+    setSalvandoId(prof.id);
     try {
-      const payload = {
-        nome: nomeLimpo,
-        email: emailLimpo,
-        telefone: telefoneLimpo,
-        especialidade: especialidadeLimpa,
-        percentualComissao: comissaoNum,
-        comissao: comissaoNum,
-        nivelAcesso: 'profissional',
-        ativo: ativoProf,
+      await updateDoc(doc(db, 'usuarios', prof.id), {
+        comissaoPadrao: novaComissao,
+        comissao: novaComissao,
         atualizadoEm: serverTimestamp(),
-      };
-
-      if (profEditando?.id) {
-        await updateDoc(doc(db, 'usuarios', profEditando.id), payload);
-      } else {
-        await addDoc(collection(db, 'usuarios'), {
-          ...payload,
-          criadoEm: serverTimestamp(),
-        });
-      }
-
-      setModalProfVisivel(false);
+      });
+      setInputsComissao((prev) => ({ ...prev, [prof.id]: '' }));
+      Alert.alert('Comissão atualizada', `${prof.nome} agora tem ${novaComissao}% de comissão padrão.`);
     } catch (error) {
-      console.error('Erro ao salvar profissional:', error);
-      Alert.alert('Erro', 'Não foi possível salvar os dados da profissional.');
+      console.error('Erro ao atualizar comissão:', error);
+      Alert.alert('Erro', 'Não foi possível atualizar a comissão.');
     } finally {
-      setSalvandoProf(false);
+      setSalvandoId(null);
     }
   }
 
-  function confirmarExcluirProfissional(item) {
-    Alert.alert(
-      'Remover Profissional',
-      `Deseja excluir "${item.nome || 'Profissional'}" da equipe?`,
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Excluir',
-          style: 'destructive',
-          onPress: async () => {
-            setExcluindoId(item.id);
-            try {
-              await deleteDoc(doc(db, 'usuarios', item.id));
-            } catch (error) {
-              console.error('Erro ao excluir profissional:', error);
-              Alert.alert('Erro', 'Não foi possível excluir a profissional.');
-            } finally {
-              setExcluindoId(null);
-            }
-          },
-        },
-      ]
-    );
+  function abrirSimulador(prof) {
+    setProfSimulador(prof);
+    setValorSimulacao('100,00');
+    setPercentualSimulacao(String(prof.comissaoPadrao ?? 0));
   }
 
-  const carregandoAtual =
-    abaAtiva === 'servicos' ? carregandoServicos : carregandoProfissionais;
+  const calculoSimulacao = useMemo(() => {
+    const valorBruto = Number(String(valorSimulacao || '0').replace(',', '.').replace(/[^\d.]/g, ''));
+    const pct = Number(String(percentualSimulacao || '0').replace(',', '.').replace(/[^\d.]/g, ''));
+    const valorValido = Number.isFinite(valorBruto) && valorBruto >= 0 ? valorBruto : 0;
+    const pctValido = Number.isFinite(pct) && pct >= 0 ? pct : 0;
+    const valorProfissional = (valorValido * pctValido) / 100;
+    const valorEstudio = valorValido - valorProfissional;
+
+    return {
+      valorProfissional,
+      valorEstudio,
+    };
+  }, [valorSimulacao, percentualSimulacao]);
+
+  const itensFiltrados = useMemo(() => {
+    const termo = busca.trim().toLowerCase();
+    if (abaAtiva === 'servicos') {
+      return servicos.filter((item) => {
+        if (!termo) return true;
+        return (
+          (item.nome || '').toLowerCase().includes(termo) ||
+          (item.categoria || '').toLowerCase().includes(termo)
+        );
+      });
+    }
+
+    return profissionais.filter((prof) => {
+      if (!termo) return true;
+      return (
+        (prof.nome || '').toLowerCase().includes(termo) ||
+        (prof.email || '').toLowerCase().includes(termo) ||
+        (prof.especialidade || '').toLowerCase().includes(termo)
+      );
+    });
+  }, [abaAtiva, busca, servicos, profissionais]);
+
+  const bordaPadrao = config.altoContraste ? tema.accentBorder : tema.borderSubtle;
 
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      <View
-        style={[
-          styles.topBar,
-          {
-            backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
-          },
-        ]}
-      >
+    <SafeAreaView style={[styles.tela, { backgroundColor: tema.bgPrimary }]}>
+      <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
+
+      <View style={styles.header}>
         <TouchableOpacity
-          onPress={() => router.back()}
           hitSlop={tema.hitSlopPadrao}
           accessibilityRole="button"
-          accessibilityLabel="Voltar para a tela anterior"
+          accessibilityLabel="Abrir menu lateral"
           style={[
-            styles.iconButton,
+            styles.menuButton,
             {
-              backgroundColor: tema.bgElevated,
               minWidth: tema.minTouchHeight,
               minHeight: tema.minTouchHeight,
-              borderWidth: config.altoContraste ? 1 : 0,
-              borderColor: tema.borderSubtle,
             },
           ]}
+          onPress={abrirMenuLateral}
         >
-          <Ionicons name="arrow-back" size={22} color={tema.textPrimary} />
+          <Ionicons name="menu" size={24} color={tema.accent} accessible={false} />
         </TouchableOpacity>
-
         <Text
           accessibilityRole="header"
-          style={[
-            styles.topTitle,
-            { color: tema.textPrimary, fontSize: tema.fontSize(18) },
-          ]}
+          style={[styles.tituloTopo, { color: tema.textPrimary, fontSize: tema.fontSize(20) }]}
         >
           Catálogo e Equipe
         </Text>
 
-        <TouchableOpacity
-          onPress={
-            abaAtiva === 'servicos'
-              ? abrirModalNovoServico
-              : abrirModalNovoProfissional
-          }
-          hitSlop={tema.hitSlopPadrao}
-          accessibilityRole="button"
-          accessibilityLabel={
-            abaAtiva === 'servicos'
-              ? 'Adicionar novo serviço'
-              : 'Adicionar nova profissional'
-          }
-          style={[
-            styles.addButton,
-            {
-              backgroundColor: tema.accent,
-              minWidth: tema.minTouchHeight,
-              minHeight: tema.minTouchHeight,
-            },
-          ]}
-        >
-          <Ionicons name="add" size={22} color={tema.textOnAccent} />
-        </TouchableOpacity>
+        {abaAtiva === 'servicos' && (
+          <TouchableOpacity
+            hitSlop={tema.hitSlopPadrao}
+            accessibilityRole="button"
+            accessibilityLabel="Adicionar novo serviço"
+            style={[
+              styles.addServicoBtn,
+              {
+                backgroundColor: tema.accent,
+                minWidth: Math.max(40, tema.minTouchHeight),
+                minHeight: Math.max(40, tema.minTouchHeight),
+              },
+            ]}
+            onPress={abrirModalNovoServico}
+          >
+            <Ionicons name="add" size={22} color={tema.textOnAccent} accessible={false} />
+          </TouchableOpacity>
+        )}
       </View>
 
-      <View style={[styles.abasRow, { gap: 10 + tema.espacoExtra }]}>
+      <View style={styles.abasRow}>
         <TouchableOpacity
           hitSlop={tema.hitSlopPadrao}
           accessibilityRole="tab"
-          accessibilityLabel={`Aba Serviços, ${servicos.length} cadastrados`}
           accessibilityState={{ selected: abaAtiva === 'servicos' }}
           style={[
             styles.abaBtn,
             {
-              minHeight: tema.minTouchHeight,
-              backgroundColor:
-                abaAtiva === 'servicos' ? tema.accent : tema.bgSurface,
-              borderColor:
-                abaAtiva === 'servicos' ? tema.accent : tema.borderSubtle,
+              backgroundColor: abaAtiva === 'servicos' ? tema.accent : tema.bgSurface,
+              borderColor: abaAtiva === 'servicos' ? tema.accent : bordaPadrao,
+              minHeight: Math.max(44, tema.minTouchHeight),
             },
           ]}
           onPress={() => setAbaAtiva('servicos')}
         >
           <Ionicons
             name="sparkles-outline"
-            size={16}
-            color={abaAtiva === 'servicos' ? tema.textOnAccent : tema.textSecondary}
+            size={17}
+            color={abaAtiva === 'servicos' ? tema.textOnAccent : tema.textPrimary}
+            accessible={false}
           />
           <Text
-            style={[
-              styles.abaTexto,
-              {
-                fontSize: tema.fontSize(13),
-                color:
-                  abaAtiva === 'servicos'
-                    ? tema.textOnAccent
-                    : tema.textSecondary,
-                fontWeight: abaAtiva === 'servicos' ? 'bold' : '600',
-              },
-            ]}
+            style={{
+              color: abaAtiva === 'servicos' ? tema.textOnAccent : tema.textPrimary,
+              fontWeight: '700',
+              fontSize: tema.fontSize(13),
+            }}
           >
             Serviços ({servicos.length})
           </Text>
@@ -445,41 +368,29 @@ export default function CatalogoEquipeAdminScreen() {
         <TouchableOpacity
           hitSlop={tema.hitSlopPadrao}
           accessibilityRole="tab"
-          accessibilityLabel={`Aba Profissionais, ${profissionais.length} cadastradas`}
           accessibilityState={{ selected: abaAtiva === 'profissionais' }}
           style={[
             styles.abaBtn,
             {
-              minHeight: tema.minTouchHeight,
-              backgroundColor:
-                abaAtiva === 'profissionais' ? tema.accent : tema.bgSurface,
-              borderColor:
-                abaAtiva === 'profissionais' ? tema.accent : tema.borderSubtle,
+              backgroundColor: abaAtiva === 'profissionais' ? tema.accent : tema.bgSurface,
+              borderColor: abaAtiva === 'profissionais' ? tema.accent : bordaPadrao,
+              minHeight: Math.max(44, tema.minTouchHeight),
             },
           ]}
           onPress={() => setAbaAtiva('profissionais')}
         >
           <Ionicons
             name="people-outline"
-            size={16}
-            color={
-              abaAtiva === 'profissionais'
-                ? tema.textOnAccent
-                : tema.textSecondary
-            }
+            size={17}
+            color={abaAtiva === 'profissionais' ? tema.textOnAccent : tema.textPrimary}
+            accessible={false}
           />
           <Text
-            style={[
-              styles.abaTexto,
-              {
-                fontSize: tema.fontSize(13),
-                color:
-                  abaAtiva === 'profissionais'
-                    ? tema.textOnAccent
-                    : tema.textSecondary,
-                fontWeight: abaAtiva === 'profissionais' ? 'bold' : '600',
-              },
-            ]}
+            style={{
+              color: abaAtiva === 'profissionais' ? tema.textOnAccent : tema.textPrimary,
+              fontWeight: '700',
+              fontSize: tema.fontSize(13),
+            }}
           >
             Profissionais ({profissionais.length})
           </Text>
@@ -490,865 +401,429 @@ export default function CatalogoEquipeAdminScreen() {
         style={[
           styles.buscaBox,
           {
-            backgroundColor: tema.bgElevated,
-            borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-            minHeight: tema.minTouchHeight,
+            backgroundColor: tema.bgSurface,
+            borderColor: bordaPadrao,
+            minHeight: Math.max(46, tema.minTouchHeight),
           },
         ]}
       >
         <Ionicons name="search-outline" size={18} color={tema.textMuted} accessible={false} />
         <TextInput
-          accessibilityLabel={
-            abaAtiva === 'servicos'
-              ? 'Buscar serviço ou categoria'
-              : 'Buscar profissional ou especialidade'
-          }
           style={[
             styles.buscaInput,
             { color: tema.textPrimary, fontSize: tema.fontSize(14) },
           ]}
-          value={busca}
-          onChangeText={setBusca}
           placeholder={
             abaAtiva === 'servicos'
               ? 'Buscar serviço ou categoria...'
               : 'Buscar profissional ou especialidade...'
           }
           placeholderTextColor={tema.textMuted}
+          value={busca}
+          onChangeText={setBusca}
         />
-        {busca.length > 0 && (
+        {Boolean(busca) && (
           <TouchableOpacity
             hitSlop={tema.hitSlopPadrao}
             accessibilityRole="button"
-            accessibilityLabel="Limpar busca"
             onPress={() => setBusca('')}
           >
-            <Ionicons name="close-circle" size={18} color={tema.textMuted} />
+            <Ionicons name="close-circle" size={18} color={tema.textMuted} accessible={false} />
           </TouchableOpacity>
         )}
       </View>
 
-      <ScrollView
-        contentContainerStyle={[
-          styles.content,
-          { paddingBottom: 88 + tema.espacoExtra },
-        ]}
-        showsVerticalScrollIndicator={false}
-      >
-        {carregandoAtual ? (
-          <View style={styles.centro}>
-            <ActivityIndicator size="large" color={tema.accent} />
-            <Text
-              style={[
-                styles.estadoTexto,
-                { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-              ]}
-            >
-              Carregando registros...
-            </Text>
-          </View>
-        ) : abaAtiva === 'servicos' ? (
-          servicosFiltrados.length === 0 ? (
-            <View style={styles.centro}>
-              <Ionicons name="sparkles-outline" size={42} color={tema.textMuted} accessible={false} />
-              <Text
-                style={[
-                  styles.estadoTitulo,
-                  { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                ]}
-              >
-                Nenhum serviço encontrado
+      {carregando ? (
+        <ActivityIndicator color={tema.accent} style={{ marginTop: 40 }} />
+      ) : (
+        <FlatList
+          data={itensFiltrados}
+          keyExtractor={(item) => item.id}
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[
+            styles.lista,
+            { paddingBottom: 92 + tema.espacoExtra, gap: 12 + tema.espacoExtra },
+          ]}
+          ListEmptyComponent={
+            <View style={styles.vazioBox}>
+              <Text style={[styles.vazioTexto, { color: tema.textSecondary, fontSize: tema.fontSize(14) }]}>
+                Nenhum registro encontrado.
               </Text>
-              {!config.modoCalmo && (
-                <Text
+              {abaAtiva === 'servicos' && (
+                <TouchableOpacity
+                  hitSlop={tema.hitSlopPadrao}
+                  accessibilityRole="button"
                   style={[
-                    styles.estadoTexto,
-                    { color: tema.textSecondary, fontSize: tema.fontSize(13) },
+                    styles.vazioAddBtn,
+                    { backgroundColor: tema.accent, minHeight: Math.max(42, tema.minTouchHeight) },
                   ]}
+                  onPress={abrirModalNovoServico}
                 >
-                  Toque no botão "+" no topo para cadastrar um novo serviço.
-                </Text>
+                  <Text style={{ color: tema.textOnAccent, fontWeight: '700', fontSize: tema.fontSize(13) }}>
+                    Adicionar Serviço
+                  </Text>
+                </TouchableOpacity>
               )}
             </View>
-          ) : (
-            <View style={[styles.lista, { gap: 12 + tema.espacoExtra }]}>
-              {servicosFiltrados.map((item) => {
-                const estaAtivo = item.ativo !== false;
-                const estaExcluindo = excluindoId === item.id;
-                const nomeItem = item.nome || 'Serviço';
+          }
+          renderItem={({ item }) => {
+            if (abaAtiva === 'servicos') {
+              const precoNum = Number(item.preco ?? item.valor ?? 0);
+              return (
+                <View style={[styles.servicoCard, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.cardTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(15) }]}>
+                      {item.nome || 'Serviço'}
+                    </Text>
+                    <Text style={[styles.cardSub, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+                      {item.categoria || 'Catálogo'} {item.duracao ? `• ${item.duracao} min` : ''}
+                    </Text>
+                  </View>
 
-                return (
-                  <View
-                    key={item.id}
+                  <Text style={{ color: tema.accent, fontWeight: 'bold', fontSize: tema.fontSize(15) }}>
+                    R$ {precoNum.toFixed(2).replace('.', ',')}
+                  </Text>
+
+                  <TouchableOpacity
+                    hitSlop={tema.hitSlopPadrao}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Editar serviço ${item.nome || ''}`}
                     style={[
-                      styles.card,
+                      styles.editarServicoBtn,
                       {
-                        backgroundColor: tema.bgSurface,
-                        borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
+                        backgroundColor: tema.bgElevated,
+                        borderColor: bordaPadrao,
+                        minWidth: Math.max(38, tema.minTouchHeight),
+                        minHeight: Math.max(38, tema.minTouchHeight),
                       },
                     ]}
+                    onPress={() => abrirModalEditarServico(item)}
                   >
-                    <View style={styles.cardTopo}>
-                      <View style={{ flex: 1 }}>
-                        <Text
-                          style={[
-                            styles.cardTitulo,
-                            { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                          ]}
-                        >
-                          {nomeItem}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.cardSub,
-                            { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                          ]}
-                        >
-                          {item.categoria || 'Geral'} • {item.duracaoMin || 30} min
-                        </Text>
-                      </View>
-
-                      <View
-                        style={[
-                          styles.statusPill,
-                          {
-                            backgroundColor: estaAtivo ? tema.successSoft : tema.dangerSoft,
-                            borderColor: estaAtivo
-                              ? config.altoContraste
-                                ? tema.success
-                                : 'rgba(165, 214, 167, 0.35)'
-                              : config.altoContraste
-                              ? tema.danger
-                              : 'rgba(255, 123, 123, 0.35)',
-                          },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.statusTexto,
-                            {
-                              fontSize: tema.fontSize(11),
-                              color: estaAtivo ? tema.success : tema.danger,
-                            },
-                          ]}
-                        >
-                          {estaAtivo ? 'Ativo' : 'Inativo'}
-                        </Text>
-                      </View>
-                    </View>
-
-                    <View
-                      style={[
-                        styles.cardRodape,
-                        { borderTopColor: tema.borderSubtle },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.precoDestaque,
-                          { color: tema.accent, fontSize: tema.fontSize(16) },
-                        ]}
-                      >
-                        {formatarMoeda(item.preco)}
-                      </Text>
-
-                      <View style={[styles.acoesRow, { gap: 8 + tema.espacoExtra }]}>
-                        <TouchableOpacity
-                          hitSlop={tema.hitSlopPadrao}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Editar serviço ${nomeItem}`}
-                          style={[
-                            styles.btnEditar,
-                            {
-                              minHeight: tema.minTouchHeight,
-                              backgroundColor: tema.accentSoft,
-                              borderColor: tema.accentBorder,
-                            },
-                          ]}
-                          onPress={() => abrirModalEditarServico(item)}
-                          disabled={estaExcluindo}
-                        >
-                          <Ionicons name="create-outline" size={16} color={tema.accent} />
-                          <Text
-                            style={[
-                              styles.btnEditarTexto,
-                              { color: tema.accent, fontSize: tema.fontSize(12) },
-                            ]}
-                          >
-                            Editar
-                          </Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                          hitSlop={tema.hitSlopPadrao}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Excluir serviço ${nomeItem}`}
-                          style={[
-                            styles.btnExcluir,
-                            {
-                              minWidth: tema.minTouchHeight,
-                              minHeight: tema.minTouchHeight,
-                              backgroundColor: tema.dangerSoft,
-                              borderColor: config.altoContraste
-                                ? tema.danger
-                                : 'rgba(255, 123, 123, 0.35)',
-                            },
-                          ]}
-                          onPress={() => confirmarExcluirServico(item)}
-                          disabled={estaExcluindo}
-                        >
-                          {estaExcluindo ? (
-                            <ActivityIndicator size="small" color={tema.danger} />
-                          ) : (
-                            <Ionicons name="trash-outline" size={16} color={tema.danger} />
-                          )}
-                        </TouchableOpacity>
-                      </View>
-                    </View>
-                  </View>
-                );
-              })}
-            </View>
-          )
-        ) : profissionaisFiltrados.length === 0 ? (
-          <View style={styles.centro}>
-            <Ionicons name="people-outline" size={42} color={tema.textMuted} accessible={false} />
-            <Text
-              style={[
-                styles.estadoTitulo,
-                { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-              ]}
-            >
-              Nenhuma profissional encontrada
-            </Text>
-            {!config.modoCalmo && (
-              <Text
-                style={[
-                  styles.estadoTexto,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                ]}
-              >
-                Toque no botão "+" no topo para adicionar uma profissional à equipe.
-              </Text>
-            )}
-          </View>
-        ) : (
-          <View style={[styles.lista, { gap: 12 + tema.espacoExtra }]}>
-            {profissionaisFiltrados.map((prof) => {
-              const estaAtivo = prof.ativo !== false;
-              const comissao = prof.percentualComissao ?? prof.comissao ?? 50;
-              const estaExcluindo = excluindoId === prof.id;
-              const nomeItem = prof.nome || 'Profissional';
-
-              return (
-                <View
-                  key={prof.id}
-                  style={[
-                    styles.card,
-                    {
-                      backgroundColor: tema.bgSurface,
-                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                    },
-                  ]}
-                >
-                  <View style={styles.cardTopo}>
-                    <View style={{ flex: 1 }}>
-                      <Text
-                        style={[
-                          styles.cardTitulo,
-                          { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                        ]}
-                      >
-                        {nomeItem}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.cardSub,
-                          { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                        ]}
-                      >
-                        {prof.especialidade || 'Especialidade não informada'}
-                      </Text>
-                    </View>
-
-                    <View
-                      style={[
-                        styles.statusPill,
-                        {
-                          backgroundColor: estaAtivo ? tema.successSoft : tema.dangerSoft,
-                          borderColor: estaAtivo
-                            ? config.altoContraste
-                              ? tema.success
-                              : 'rgba(165, 214, 167, 0.35)'
-                            : config.altoContraste
-                            ? tema.danger
-                            : 'rgba(255, 123, 123, 0.35)',
-                        },
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.statusTexto,
-                          {
-                            fontSize: tema.fontSize(11),
-                            color: estaAtivo ? tema.success : tema.danger,
-                          },
-                        ]}
-                      >
-                        {estaAtivo ? 'Ativa' : 'Inativa'}
-                      </Text>
-                    </View>
-                  </View>
-
-                  <Text
-                    style={[
-                      styles.infoLinhaTexto,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                    ]}
-                  >
-                    Comissão:{' '}
-                    <Text style={[styles.destaqueRosa, { color: tema.accent }]}>
-                      {comissao}%
-                    </Text>
-                    {prof.telefone ? ` • ${prof.telefone}` : ''}
-                  </Text>
-                  {prof.email ? (
-                    <Text
-                      style={[
-                        styles.infoSecundariaTexto,
-                        { color: tema.textMuted, fontSize: tema.fontSize(12) },
-                      ]}
-                    >
-                      {prof.email}
-                    </Text>
-                  ) : null}
-
-                  <View
-                    style={[
-                      styles.cardRodape,
-                      { borderTopColor: tema.borderSubtle },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.tagPapel,
-                        { color: tema.textMuted, fontSize: tema.fontSize(12) },
-                      ]}
-                    >
-                      Nível: Profissional
-                    </Text>
-
-                    <View style={[styles.acoesRow, { gap: 8 + tema.espacoExtra }]}>
-                      <TouchableOpacity
-                        hitSlop={tema.hitSlopPadrao}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Editar profissional ${nomeItem}`}
-                        style={[
-                          styles.btnEditar,
-                          {
-                            minHeight: tema.minTouchHeight,
-                            backgroundColor: tema.accentSoft,
-                            borderColor: tema.accentBorder,
-                          },
-                        ]}
-                        onPress={() => abrirModalEditarProfissional(prof)}
-                        disabled={estaExcluindo}
-                      >
-                        <Ionicons name="create-outline" size={16} color={tema.accent} />
-                        <Text
-                          style={[
-                            styles.btnEditarTexto,
-                            { color: tema.accent, fontSize: tema.fontSize(12) },
-                          ]}
-                        >
-                          Editar
-                        </Text>
-                      </TouchableOpacity>
-
-                      <TouchableOpacity
-                        hitSlop={tema.hitSlopPadrao}
-                        accessibilityRole="button"
-                        accessibilityLabel={`Remover profissional ${nomeItem}`}
-                        style={[
-                          styles.btnExcluir,
-                          {
-                            minWidth: tema.minTouchHeight,
-                            minHeight: tema.minTouchHeight,
-                            backgroundColor: tema.dangerSoft,
-                            borderColor: config.altoContraste
-                              ? tema.danger
-                              : 'rgba(255, 123, 123, 0.35)',
-                          },
-                        ]}
-                        onPress={() => confirmarExcluirProfissional(prof)}
-                        disabled={estaExcluindo}
-                      >
-                        {estaExcluindo ? (
-                          <ActivityIndicator size="small" color={tema.danger} />
-                        ) : (
-                          <Ionicons name="trash-outline" size={16} color={tema.danger} />
-                        )}
-                      </TouchableOpacity>
-                    </View>
-                  </View>
+                    <Ionicons name="create-outline" size={18} color={tema.accent} accessible={false} />
+                  </TouchableOpacity>
                 </View>
               );
-            })}
-          </View>
-        )}
-      </ScrollView>
+            }
 
+            const valorDigitado = inputsComissao[item.id] ?? '';
+            const estaSalvando = salvandoId === item.id;
+
+            return (
+              <View style={[styles.profCard, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+                <View style={styles.profTopo}>
+                  <View style={{ flex: 1, marginRight: 8 }}>
+                    <Text style={[styles.cardTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(16) }]}>
+                      {item.nome}
+                    </Text>
+                    {Boolean(item.email) && (
+                      <Text style={[styles.cardSub, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+                        {item.email}
+                      </Text>
+                    )}
+                  </View>
+
+                  <TouchableOpacity
+                    hitSlop={tema.hitSlopPadrao}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Simular comissão de ${item.nome}`}
+                    style={[
+                      styles.simularBtn,
+                      {
+                        backgroundColor: tema.bgElevated,
+                        borderColor: bordaPadrao,
+                        minHeight: Math.max(38, tema.minTouchHeight),
+                      },
+                    ]}
+                    onPress={() => abrirSimulador(item)}
+                  >
+                    <Ionicons name="calculator-outline" size={16} color={tema.accent} accessible={false} />
+                    <Text style={{ color: tema.textPrimary, fontWeight: '700', fontSize: tema.fontSize(12) }}>
+                      Simular
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                <Text style={[styles.comissaoAtualTxt, { color: tema.accent, fontSize: tema.fontSize(13) }]}>
+                  Comissão Padrão: {item.comissaoPadrao}%
+                </Text>
+
+                <View style={styles.comissaoFormRow}>
+                  <TextInput
+                    style={[
+                      styles.inputComissao,
+                      {
+                        backgroundColor: tema.bgElevated,
+                        color: tema.textPrimary,
+                        borderColor: bordaPadrao,
+                        fontSize: tema.fontSize(14),
+                        minHeight: Math.max(44, tema.minTouchHeight),
+                      },
+                    ]}
+                    placeholder="Nova % Comissão"
+                    placeholderTextColor={tema.textMuted}
+                    keyboardType="numeric"
+                    value={valorDigitado}
+                    onChangeText={(txt) =>
+                      setInputsComissao((prev) => ({ ...prev, [item.id]: txt }))
+                    }
+                  />
+
+                  <TouchableOpacity
+                    hitSlop={tema.hitSlopPadrao}
+                    accessibilityRole="button"
+                    disabled={estaSalvando}
+                    style={[
+                      styles.atualizarBtn,
+                      {
+                        backgroundColor: tema.accent,
+                        minHeight: Math.max(44, tema.minTouchHeight),
+                        opacity: estaSalvando ? 0.7 : 1,
+                      },
+                    ]}
+                    onPress={() => atualizarComissaoProfissional(item)}
+                  >
+                    {estaSalvando ? (
+                      <ActivityIndicator size="small" color={tema.textOnAccent} />
+                    ) : (
+                      <Text style={{ color: tema.textOnAccent, fontWeight: '700', fontSize: tema.fontSize(13) }}>
+                        Atualizar
+                      </Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </View>
+            );
+          }}
+        />
+      )}
+
+      {/* Modal Adicionar / Editar Serviço */}
       <Modal
         visible={modalServicoVisivel}
+        animationType="slide"
         transparent
-        animationType="fade"
         accessibilityViewIsModal
-        onRequestClose={() => setModalServicoVisivel(false)}
+        onRequestClose={fecharModalServico}
       >
-        <View style={styles.modalOverlay}>
-          <View
-            style={[
-              styles.modalCard,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <View style={styles.modalHeader}>
-              <Text
-                accessibilityRole="header"
-                style={[
-                  styles.modalTitulo,
-                  { color: tema.textPrimary, fontSize: tema.fontSize(18) },
-                ]}
-              >
-                {servicoEditando ? 'Editar Serviço' : 'Novo Serviço'}
-              </Text>
-              <TouchableOpacity
-                hitSlop={tema.hitSlopPadrao}
-                accessibilityRole="button"
-                accessibilityLabel="Fechar janela de serviço"
-                style={{
-                  minWidth: tema.minTouchHeight,
-                  minHeight: tema.minTouchHeight,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-                onPress={() => setModalServicoVisivel(false)}
-              >
-                <Ionicons name="close" size={22} color={tema.textPrimary} />
-              </TouchableOpacity>
-            </View>
+        <View style={styles.modalFundo}>
+          <View style={[styles.modalCard, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+            <Text style={[styles.modalTitulo, { color: tema.accent, fontSize: tema.fontSize(18) }]}>
+              {servicoEditando ? 'Editar Serviço' : 'Novo Serviço'}
+            </Text>
 
-            <Text
-              style={[
-                styles.label,
-                { color: tema.accent, fontSize: tema.fontSize(12) },
-              ]}
-            >
-              Nome do Serviço
+            <Text style={[styles.labelModal, { color: tema.textPrimary, fontSize: tema.fontSize(12) }]}>
+              Nome do serviço
             </Text>
             <TextInput
-              accessibilityLabel="Nome do Serviço"
               style={[
-                styles.input,
+                styles.inputModal,
                 {
                   backgroundColor: tema.bgElevated,
                   color: tema.textPrimary,
-                  fontSize: tema.fontSize(14),
-                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  minHeight: tema.minTouchHeight,
+                  borderColor: bordaPadrao,
+                  fontSize: tema.fontSize(15),
+                  minHeight: Math.max(44, tema.minTouchHeight),
                 },
               ]}
+              placeholder="Nome do serviço"
+              placeholderTextColor={tema.textMuted}
               value={nomeServico}
               onChangeText={setNomeServico}
-              placeholder="Ex.: Alongamento em Gel"
-              placeholderTextColor={tema.textMuted}
             />
 
-            <View style={[styles.linhaInputs, { gap: 10 + tema.espacoExtra }]}>
-              <View style={{ flex: 1 }}>
-                <Text
-                  style={[
-                    styles.label,
-                    { color: tema.accent, fontSize: tema.fontSize(12) },
-                  ]}
-                >
-                  Preço (R$)
-                </Text>
-                <TextInput
-                  accessibilityLabel="Preço em Reais"
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: tema.bgElevated,
-                      color: tema.textPrimary,
-                      fontSize: tema.fontSize(14),
-                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                      minHeight: tema.minTouchHeight,
-                    },
-                  ]}
-                  value={precoServico}
-                  onChangeText={setPrecoServico}
-                  placeholder="85,00"
-                  placeholderTextColor={tema.textMuted}
-                  keyboardType="decimal-pad"
-                />
-              </View>
-
-              <View style={{ flex: 1 }}>
-                <Text
-                  style={[
-                    styles.label,
-                    { color: tema.accent, fontSize: tema.fontSize(12) },
-                  ]}
-                >
-                  Duração (min)
-                </Text>
-                <TextInput
-                  accessibilityLabel="Duração em minutos"
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: tema.bgElevated,
-                      color: tema.textPrimary,
-                      fontSize: tema.fontSize(14),
-                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                      minHeight: tema.minTouchHeight,
-                    },
-                  ]}
-                  value={duracaoServico}
-                  onChangeText={setDuracaoServico}
-                  placeholder="45"
-                  placeholderTextColor={tema.textMuted}
-                  keyboardType="number-pad"
-                />
-              </View>
-            </View>
-
-            <Text
-              style={[
-                styles.label,
-                { color: tema.accent, fontSize: tema.fontSize(12) },
-              ]}
-            >
+            <Text style={[styles.labelModal, { color: tema.textPrimary, fontSize: tema.fontSize(12) }]}>
               Categoria
             </Text>
             <TextInput
-              accessibilityLabel="Categoria do serviço"
               style={[
-                styles.input,
+                styles.inputModal,
                 {
                   backgroundColor: tema.bgElevated,
                   color: tema.textPrimary,
+                  borderColor: bordaPadrao,
                   fontSize: tema.fontSize(14),
-                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  minHeight: tema.minTouchHeight,
+                  minHeight: Math.max(44, tema.minTouchHeight),
                 },
               ]}
+              placeholder="Ex.: Mãos, Pés, Alongamento"
+              placeholderTextColor={tema.textMuted}
               value={categoriaServico}
               onChangeText={setCategoriaServico}
-              placeholder="Esmalteria, Spa dos Pés, Alongamento..."
-              placeholderTextColor={tema.textMuted}
             />
 
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="checkbox"
-              accessibilityLabel="Serviço disponível para agendamento"
-              accessibilityState={{ checked: ativoServico }}
+            <Text style={[styles.labelModal, { color: tema.textPrimary, fontSize: tema.fontSize(12) }]}>
+              Duração (minutos)
+            </Text>
+            <TextInput
               style={[
-                styles.toggleLinha,
-                { minHeight: tema.minTouchHeight },
-              ]}
-              onPress={() => setAtivoServico((v) => !v)}
-            >
-              <Ionicons
-                name={ativoServico ? 'checkbox' : 'square-outline'}
-                size={20}
-                color={tema.accent}
-              />
-              <Text
-                style={[
-                  styles.toggleTexto,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                ]}
-              >
-                Serviço disponível para agendamento
-              </Text>
-            </TouchableOpacity>
-
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel="Salvar serviço"
-              style={[
-                styles.btnSalvarModal,
+                styles.inputModal,
                 {
-                  backgroundColor: tema.accent,
-                  minHeight: tema.minTouchHeight,
-                  justifyContent: 'center',
+                  backgroundColor: tema.bgElevated,
+                  color: tema.textPrimary,
+                  borderColor: bordaPadrao,
+                  fontSize: tema.fontSize(14),
+                  minHeight: Math.max(44, tema.minTouchHeight),
                 },
-                salvandoServico && { opacity: 0.6 },
               ]}
-              onPress={salvarServico}
-              disabled={salvandoServico}
-            >
-              {salvandoServico ? (
-                <ActivityIndicator color={tema.textOnAccent} />
-              ) : (
-                <Text
-                  style={[
-                    styles.btnSalvarTexto,
-                    { color: tema.textOnAccent, fontSize: tema.fontSize(15) },
-                  ]}
-                >
-                  Salvar Serviço
+              placeholder="Ex.: 45"
+              placeholderTextColor={tema.textMuted}
+              keyboardType="numeric"
+              value={duracaoServico}
+              onChangeText={setDuracaoServico}
+            />
+
+            <Text style={[styles.labelModal, { color: tema.textPrimary, fontSize: tema.fontSize(12) }]}>
+              Valor (R$)
+            </Text>
+            <TextInput
+              style={[
+                styles.inputModal,
+                {
+                  backgroundColor: tema.bgElevated,
+                  color: tema.textPrimary,
+                  borderColor: bordaPadrao,
+                  fontSize: tema.fontSize(15),
+                  minHeight: Math.max(44, tema.minTouchHeight),
+                },
+              ]}
+              placeholder="R$ 0,00"
+              placeholderTextColor={tema.textMuted}
+              keyboardType="numeric"
+              value={valorServicoFormatado}
+              onChangeText={(txt) => setValorServicoFormatado(formatarMoedaInput(txt))}
+            />
+
+            <View style={styles.modalAcoesRow}>
+              <TouchableOpacity
+                hitSlop={tema.hitSlopPadrao}
+                accessibilityRole="button"
+                style={[
+                  styles.btnCancelarModal,
+                  { backgroundColor: tema.bgElevated, minHeight: Math.max(44, tema.minTouchHeight) },
+                ]}
+                onPress={fecharModalServico}
+                disabled={salvandoServico}
+              >
+                <Text style={{ color: tema.textPrimary, fontWeight: '700', fontSize: tema.fontSize(14) }}>
+                  Cancelar
                 </Text>
-              )}
-            </TouchableOpacity>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                hitSlop={tema.hitSlopPadrao}
+                accessibilityRole="button"
+                style={[
+                  styles.btnSalvarModal,
+                  { backgroundColor: tema.accent, minHeight: Math.max(44, tema.minTouchHeight) },
+                ]}
+                onPress={salvarServico}
+                disabled={salvandoServico}
+              >
+                {salvandoServico ? (
+                  <ActivityIndicator size="small" color={tema.textOnAccent} />
+                ) : (
+                  <Text style={{ color: tema.textOnAccent, fontWeight: '700', fontSize: tema.fontSize(14) }}>
+                    {servicoEditando ? 'Salvar' : 'Adicionar'}
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </View>
           </View>
         </View>
       </Modal>
 
+      {/* Modal Simulador de Comissão */}
       <Modal
-        visible={modalProfVisivel}
-        transparent
+        visible={Boolean(profSimulador)}
         animationType="fade"
+        transparent
         accessibilityViewIsModal
-        onRequestClose={() => setModalProfVisivel(false)}
+        onRequestClose={() => setProfSimulador(null)}
       >
-        <View style={styles.modalOverlay}>
-          <View
-            style={[
-              styles.modalCard,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <View style={styles.modalHeader}>
-              <Text
-                accessibilityRole="header"
-                style={[
-                  styles.modalTitulo,
-                  { color: tema.textPrimary, fontSize: tema.fontSize(18) },
-                ]}
-              >
-                {profEditando ? 'Editar Profissional' : 'Nova Profissional'}
+        <View style={styles.modalFundo}>
+          <View style={[styles.modalCard, { backgroundColor: tema.bgSurface, borderColor: bordaPadrao }]}>
+            <Text style={[styles.modalTitulo, { color: tema.textPrimary, fontSize: tema.fontSize(18) }]}>
+              Simular Comissão
+            </Text>
+            {profSimulador && (
+              <Text style={[styles.modalSub, { color: tema.textSecondary, fontSize: tema.fontSize(12) }]}>
+                {profSimulador.nome}
               </Text>
-              <TouchableOpacity
-                hitSlop={tema.hitSlopPadrao}
-                accessibilityRole="button"
-                accessibilityLabel="Fechar janela de profissional"
-                style={{
-                  minWidth: tema.minTouchHeight,
-                  minHeight: tema.minTouchHeight,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-                onPress={() => setModalProfVisivel(false)}
-              >
-                <Ionicons name="close" size={22} color={tema.textPrimary} />
-              </TouchableOpacity>
-            </View>
+            )}
 
-            <Text
-              style={[
-                styles.label,
-                { color: tema.accent, fontSize: tema.fontSize(12) },
-              ]}
-            >
-              Nome completo
+            <Text style={[styles.labelModal, { color: tema.textPrimary, fontSize: tema.fontSize(12) }]}>
+              Valor do atendimento / serviço (R$)
             </Text>
             <TextInput
-              accessibilityLabel="Nome completo da profissional"
               style={[
-                styles.input,
+                styles.inputModal,
                 {
                   backgroundColor: tema.bgElevated,
                   color: tema.textPrimary,
-                  fontSize: tema.fontSize(14),
-                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  minHeight: tema.minTouchHeight,
+                  borderColor: bordaPadrao,
+                  fontSize: tema.fontSize(15),
+                  minHeight: Math.max(44, tema.minTouchHeight),
                 },
               ]}
-              value={nomeProf}
-              onChangeText={setNomeProf}
-              placeholder="Ex.: Jo"
+              placeholder="100,00"
               placeholderTextColor={tema.textMuted}
+              keyboardType="numeric"
+              value={valorSimulacao}
+              onChangeText={setValorSimulacao}
             />
 
-            <Text
-              style={[
-                styles.label,
-                { color: tema.accent, fontSize: tema.fontSize(12) },
-              ]}
-            >
-              Especialidade
+            <Text style={[styles.labelModal, { color: tema.textPrimary, fontSize: tema.fontSize(12) }]}>
+              Percentual (%)
             </Text>
             <TextInput
-              accessibilityLabel="Especialidade da profissional"
               style={[
-                styles.input,
+                styles.inputModal,
                 {
                   backgroundColor: tema.bgElevated,
                   color: tema.textPrimary,
-                  fontSize: tema.fontSize(14),
-                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  minHeight: tema.minTouchHeight,
+                  borderColor: bordaPadrao,
+                  fontSize: tema.fontSize(15),
+                  minHeight: Math.max(44, tema.minTouchHeight),
                 },
               ]}
-              value={especialidadeProf}
-              onChangeText={setEspecialidadeProf}
-              placeholder="Ex.: Nail Designer / Manicure"
+              placeholder="0"
               placeholderTextColor={tema.textMuted}
+              keyboardType="numeric"
+              value={percentualSimulacao}
+              onChangeText={setPercentualSimulacao}
             />
 
-            <View style={[styles.linhaInputs, { gap: 10 + tema.espacoExtra }]}>
-              <View style={{ flex: 1 }}>
-                <Text
-                  style={[
-                    styles.label,
-                    { color: tema.accent, fontSize: tema.fontSize(12) },
-                  ]}
-                >
-                  Comissão (%)
+            <View style={[styles.resultadoBox, { backgroundColor: tema.bgElevated, borderColor: bordaPadrao }]}>
+              <View style={styles.resultadoLinha}>
+                <Text style={{ color: tema.textSecondary, fontSize: tema.fontSize(13) }}>
+                  Repasse à profissional:
                 </Text>
-                <TextInput
-                  accessibilityLabel="Percentual de comissão"
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: tema.bgElevated,
-                      color: tema.textPrimary,
-                      fontSize: tema.fontSize(14),
-                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                      minHeight: tema.minTouchHeight,
-                    },
-                  ]}
-                  value={comissaoProf}
-                  onChangeText={setComissaoProf}
-                  placeholder="50"
-                  placeholderTextColor={tema.textMuted}
-                  keyboardType="decimal-pad"
-                />
+                <Text style={{ color: tema.accent, fontWeight: 'bold', fontSize: tema.fontSize(16) }}>
+                  R$ {calculoSimulacao.valorProfissional.toFixed(2).replace('.', ',')}
+                </Text>
               </View>
-
-              <View style={{ flex: 1 }}>
-                <Text
-                  style={[
-                    styles.label,
-                    { color: tema.accent, fontSize: tema.fontSize(12) },
-                  ]}
-                >
-                  Telefone
+              <View style={styles.resultadoLinha}>
+                <Text style={{ color: tema.textSecondary, fontSize: tema.fontSize(13) }}>
+                  Parcela da esmalteria:
                 </Text>
-                <TextInput
-                  accessibilityLabel="Telefone da profissional"
-                  style={[
-                    styles.input,
-                    {
-                      backgroundColor: tema.bgElevated,
-                      color: tema.textPrimary,
-                      fontSize: tema.fontSize(14),
-                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                      minHeight: tema.minTouchHeight,
-                    },
-                  ]}
-                  value={telefoneProf}
-                  onChangeText={setTelefoneProf}
-                  placeholder="(11) 99999-9999"
-                  placeholderTextColor={tema.textMuted}
-                  keyboardType="phone-pad"
-                />
+                <Text style={{ color: tema.textPrimary, fontWeight: '700', fontSize: tema.fontSize(14) }}>
+                  R$ {calculoSimulacao.valorEstudio.toFixed(2).replace('.', ',')}
+                </Text>
               </View>
             </View>
-
-            <Text
-              style={[
-                styles.label,
-                { color: tema.accent, fontSize: tema.fontSize(12) },
-              ]}
-            >
-              E-mail
-            </Text>
-            <TextInput
-              accessibilityLabel="E-mail da profissional"
-              style={[
-                styles.input,
-                {
-                  backgroundColor: tema.bgElevated,
-                  color: tema.textPrimary,
-                  fontSize: tema.fontSize(14),
-                  borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                  minHeight: tema.minTouchHeight,
-                },
-              ]}
-              value={emailProf}
-              onChangeText={setEmailProf}
-              placeholder="profissional@lirium.com"
-              placeholderTextColor={tema.textMuted}
-              keyboardType="email-address"
-              autoCapitalize="none"
-            />
-
-            <TouchableOpacity
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="checkbox"
-              accessibilityLabel="Profissional ativa na agenda"
-              accessibilityState={{ checked: ativoProf }}
-              style={[
-                styles.toggleLinha,
-                { minHeight: tema.minTouchHeight },
-              ]}
-              onPress={() => setAtivoProf((v) => !v)}
-            >
-              <Ionicons
-                name={ativoProf ? 'checkbox' : 'square-outline'}
-                size={20}
-                color={tema.accent}
-              />
-              <Text
-                style={[
-                  styles.toggleTexto,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                ]}
-              >
-                Profissional ativa na agenda
-              </Text>
-            </TouchableOpacity>
 
             <TouchableOpacity
               hitSlop={tema.hitSlopPadrao}
               accessibilityRole="button"
-              accessibilityLabel="Salvar profissional"
               style={[
-                styles.btnSalvarModal,
-                {
-                  backgroundColor: tema.accent,
-                  minHeight: tema.minTouchHeight,
-                  justifyContent: 'center',
-                },
-                salvandoProf && { opacity: 0.6 },
+                styles.fecharModalBtn,
+                { backgroundColor: tema.accent, minHeight: Math.max(44, tema.minTouchHeight) },
               ]}
-              onPress={salvarProfissional}
-              disabled={salvandoProf}
+              onPress={() => setProfSimulador(null)}
             >
-              {salvandoProf ? (
-                <ActivityIndicator color={tema.textOnAccent} />
-              ) : (
-                <Text
-                  style={[
-                    styles.btnSalvarTexto,
-                    { color: tema.textOnAccent, fontSize: tema.fontSize(15) },
-                  ]}
-                >
-                  Salvar Profissional
-                </Text>
-              )}
+              <Text style={{ color: tema.textOnAccent, fontWeight: '700', fontSize: tema.fontSize(14) }}>
+                Fechar
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -1358,205 +833,149 @@ export default function CatalogoEquipeAdminScreen() {
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-  },
-  topBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingVertical: 14,
-    borderBottomWidth: 1,
-  },
-  topTitle: {
-    fontWeight: 'bold',
-  },
-  iconButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+  tela: { flex: 1, paddingHorizontal: 18 },
+  header: { flexDirection: 'row', alignItems: 'center', marginTop: 12, marginBottom: 10 },
+  menuButton: { justifyContent: 'center', alignItems: 'center', backgroundColor: 'transparent' },
+  tituloTopo: { flex: 1, fontWeight: 'bold', letterSpacing: 0.3, marginLeft: 10 },
+  addServicoBtn: {
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  addButton: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  abasRow: {
-    flexDirection: 'row',
-    paddingHorizontal: 20,
-    paddingTop: 14,
-    paddingBottom: 10,
-  },
+  abasRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
   abaBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 10,
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 1,
-  },
-  abaTexto: {
-    fontWeight: '600',
+    paddingHorizontal: 10,
   },
   buscaBox: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    marginHorizontal: 20,
-    marginBottom: 12,
-    borderRadius: 12,
+    borderRadius: 14,
+    borderWidth: 1,
     paddingHorizontal: 12,
+    marginBottom: 14,
+  },
+  buscaInput: { flex: 1, paddingVertical: 10 },
+  lista: {},
+  vazioBox: { alignItems: 'center', marginTop: 32, gap: 14 },
+  vazioTexto: { textAlign: 'center' },
+  vazioAddBtn: {
+    paddingHorizontal: 18,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  servicoCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 15,
+    borderRadius: 16,
+    borderWidth: 1,
+    gap: 10,
+  },
+  editarServicoBtn: {
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  profCard: {
+    padding: 16,
+    borderRadius: 18,
+    borderWidth: 1,
+    gap: 10,
+  },
+  profTopo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  cardTitulo: { fontWeight: 'bold' },
+  cardSub: { marginTop: 2 },
+  simularBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 12,
+    borderRadius: 12,
     borderWidth: 1,
   },
-  buscaInput: {
+  comissaoAtualTxt: { fontWeight: '700' },
+  comissaoFormRow: { flexDirection: 'row', gap: 10 },
+  inputComissao: {
     flex: 1,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 14,
     paddingVertical: 10,
   },
-  content: {
-    paddingHorizontal: 20,
-  },
-  lista: {},
-  card: {
-    borderRadius: 14,
-    padding: 15,
-    borderWidth: 1,
-  },
-  cardTopo: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: 10,
-    marginBottom: 8,
-  },
-  cardTitulo: {
-    fontWeight: 'bold',
-  },
-  cardSub: {
-    marginTop: 2,
-  },
-  statusPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  statusTexto: {
-    fontWeight: 'bold',
-  },
-  infoLinhaTexto: {
-    marginBottom: 4,
-  },
-  destaqueRosa: {
-    fontWeight: 'bold',
-  },
-  infoSecundariaTexto: {
-    marginBottom: 6,
-  },
-  cardRodape: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingTop: 10,
-    marginTop: 6,
-    borderTopWidth: 1,
-  },
-  precoDestaque: {
-    fontWeight: 'bold',
-  },
-  tagPapel: {
-    fontWeight: '600',
-  },
-  acoesRow: {
-    flexDirection: 'row',
-  },
-  btnEditar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  btnEditarTexto: {
-    fontWeight: 'bold',
-  },
-  btnExcluir: {
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
+  atualizarBtn: {
+    paddingHorizontal: 18,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  centro: {
-    paddingVertical: 50,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  estadoTitulo: {
-    fontWeight: 'bold',
-  },
-  estadoTexto: {
-    textAlign: 'center',
-  },
-  modalOverlay: {
+  modalFundo: {
     flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.72)',
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
     justifyContent: 'center',
     padding: 20,
   },
   modalCard: {
-    borderRadius: 16,
-    padding: 18,
+    padding: 20,
+    borderRadius: 20,
     borderWidth: 1,
   },
-  modalHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 14,
-  },
-  modalTitulo: {
-    fontWeight: 'bold',
-  },
-  label: {
-    fontWeight: 'bold',
-    marginBottom: 6,
-    marginTop: 4,
-  },
-  input: {
-    borderRadius: 10,
-    paddingHorizontal: 12,
+  modalTitulo: { fontWeight: 'bold', textAlign: 'center', marginBottom: 6 },
+  modalSub: { textAlign: 'center', marginTop: 2, marginBottom: 14 },
+  labelModal: { fontWeight: '700', marginBottom: 6, marginTop: 4 },
+  inputModal: {
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingHorizontal: 14,
     paddingVertical: 10,
-    borderWidth: 1,
     marginBottom: 10,
   },
-  linhaInputs: {
+  modalAcoesRow: {
     flexDirection: 'row',
+    gap: 10,
+    marginTop: 8,
   },
-  toggleLinha: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 4,
-    marginBottom: 16,
-  },
-  toggleTexto: {},
-  btnSalvarModal: {
-    paddingVertical: 14,
+  btnCancelarModal: {
+    flex: 1,
     borderRadius: 12,
     alignItems: 'center',
+    justifyContent: 'center',
   },
-  btnSalvarTexto: {
-    fontWeight: 'bold',
+  btnSalvarModal: {
+    flex: 1,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  resultadoBox: {
+    padding: 14,
+    borderRadius: 14,
+    borderWidth: 1,
+    gap: 8,
+    marginTop: 4,
+  },
+  resultadoLinha: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  fecharModalBtn: {
+    marginTop: 16,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
 });
