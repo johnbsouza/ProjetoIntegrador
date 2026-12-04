@@ -30,7 +30,6 @@ export default function LoginTela() {
   const [email, setEmail] = useState('');
   const [senha, setSenha] = useState('');
   const [carregando, setCarregando] = useState(false);
-  const [verificandoSessao, setVerificandoSessao] = useState(true);
 
   const bgDark = tema?.bgDark || '#272A27';
   const accent = tema?.accent || '#FF98B9';
@@ -41,9 +40,8 @@ export default function LoginTela() {
   const horizontalPadding = width < 360 ? 18 : 24;
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
       if (!user) {
-        setVerificandoSessao(false);
         setCarregando(false);
       }
     });
@@ -86,15 +84,6 @@ export default function LoginTela() {
       Alert.alert('Erro de Acesso', mensagem);
       setCarregando(false);
     }
-  }
-
-  if (verificandoSessao) {
-    return (
-      <View style={[styles.loadingContainer, { backgroundColor: bgDark }]}>
-        <ActivityIndicator size="large" color={accent} />
-        <Text style={styles.loadingText}>A carregar Lirium Esmalteria...</Text>
-      </View>
-    );
   }
 
   return (
@@ -250,19 +239,6 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  loadingContainer: {
-    flex: 1,
-    backgroundColor: '#272A27',
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 24,
-  },
-  loadingText: {
-    color: '#D1D1D1',
-    marginTop: 15,
-    fontSize: 14,
-    textAlign: 'center',
   },
   headerContainer: {
     alignItems: 'center',

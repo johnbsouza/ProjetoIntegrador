@@ -20,7 +20,12 @@
         "foregroundImage": "./assets/images/icon.jpg"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.johnbsouzasteam.projetointegrador"
+      "package": "com.johnbsouzasteam.projetointegrador",
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.VIBRATE",
+        "android.permission.RECEIVE_BOOT_COMPLETED"
+      ]
     },
     "web": {
       "output": "static",
@@ -35,7 +40,16 @@
           "image": "./assets/images/icon.jpg",
           "imageWidth": 200
         }
-      ]
+      ],
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/images/icon.jpg",
+          "color": "#FF98B9",
+          "defaultChannel": "lirium_avisos_alta_prioridade"
+        }
+      ],
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,

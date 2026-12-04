@@ -1,12 +1,13 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
 import { Drawer } from 'expo-router/drawer';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
 import {
+  ActivityIndicator,
   Alert,
   Image,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -16,21 +17,16 @@ import {
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import BotaoAcessibilidade from '../../components/BotaoAcessibilidade';
 import { obterOpcoesHeaderDrawer } from '../../components/HeaderMenuDrawer';
+import ObservadorNotificacoesGrupo from '../../components/ObservadorNotificacoesGrupo';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
 const MENU_PRINCIPAL_PROFISSIONAL = [
   { name: 'index', label: 'Minha Agenda', icon: 'calendar-outline' },
-  { name: 'notificacoes', label: 'Notificações', icon: 'notifications-outline' },
-  { name: 'ganhos', label: 'Minhas Comissões', icon: 'wallet-outline' },
   { name: 'disponibilidade', label: 'Disponibilidade', icon: 'time-outline' },
+  { name: 'ganhos', label: 'Ganhos', icon: 'cash-outline' },
+  { name: 'notificacoes', label: 'Notificações', icon: 'notifications-outline' },
   { name: 'perfil', label: 'Meu Perfil', icon: 'person-circle-outline' },
-];
-
-const ROTAS_SECUNDARIAS_PROFISSIONAL = [
-  { name: 'agenda', title: 'Agenda do Dia' },
-  { name: 'agendar', title: 'Novo Agendamento' },
-  { name: 'editar-perfil', title: 'Editar Perfil' },
 ];
 
 function resolverFotoUri(dadosUsuario, usuarioAuth) {
@@ -41,8 +37,6 @@ function resolverFotoUri(dadosUsuario, usuarioAuth) {
     dadosUsuario?.foto,
     dadosUsuario?.photoURL,
     dadosUsuario?.avatar,
-    dadosUsuario?.imagem,
-    dadosUsuario?.imagemUrl,
     usuarioAuth?.photoURL,
   ];
 
@@ -66,9 +60,8 @@ function resolverFotoUri(dadosUsuario, usuarioAuth) {
 }
 
 function CustomProfissionalDrawerContent(props) {
-  const router = useRouter();
   const { tema, config } = useAcessibilidade();
-  const { state, navigation } = props;
+  const { state, navigation, onIniciarLogout } = props;
   const rotaAtual = state?.routes?.[state.index]?.name;
 
   const [usuarioAuth, setUsuarioAuth] = useState(() => auth.currentUser);
@@ -96,7 +89,9 @@ function CustomProfissionalDrawerContent(props) {
         setErroFotoMenu(false);
       },
       (error) => {
-        console.error('Erro ao observar dados da profissional no menu:', error);
+        if (auth.currentUser) {
+          console.error('Erro ao observar dados da profissional no menu:', error);
+        }
       }
     );
 
@@ -104,25 +99,22 @@ function CustomProfissionalDrawerContent(props) {
   }, [usuarioAuth?.uid]);
 
   const fotoMenuUri = resolverFotoUri(dadosUsuario, usuarioAuth);
+  const nomeProfissional = dadosUsuario?.nome || usuarioAuth?.displayName || 'Profissional';
 
   function handleLogout() {
+    if (Platform.OS === 'web') {
+      if (window.confirm('Tem certeza de que deseja encerrar a sessão?')) {
+        onIniciarLogout?.(navigation);
+      }
+      return;
+    }
+
     Alert.alert('Sair da Conta', 'Tem certeza de que deseja encerrar a sessão?', [
       { text: 'Cancelar', style: 'cancel' },
       {
         text: 'Sair',
         style: 'destructive',
-        onPress: async () => {
-          try {
-            if (navigation && typeof navigation.closeDrawer === 'function') {
-              navigation.closeDrawer();
-            }
-            await signOut(auth);
-          } catch (error) {
-            console.error('Erro ao encerrar sessão:', error);
-          } finally {
-            router.replace('/');
-          }
-        },
+        onPress: () => onIniciarLogout?.(navigation),
       },
     ]);
   }
@@ -138,8 +130,11 @@ function CustomProfissionalDrawerContent(props) {
           },
         ]}
       >
-        <Text style={[styles.brandTitle, { color: tema.accent, fontSize: tema.fontSize(16) }]}>
-          Lirium Esmalteria
+        <Text
+          numberOfLines={1}
+          style={[styles.brandTitle, { color: tema.accent, fontSize: tema.fontSize(16) }]}
+        >
+          {nomeProfissional}
         </Text>
         {!config.modoCalmo && (
           <Text
@@ -148,7 +143,7 @@ function CustomProfissionalDrawerContent(props) {
               { color: tema.textSecondary, fontSize: tema.fontSize(12) },
             ]}
           >
-            Painel Profissional
+            Painel da Profissional
           </Text>
         )}
       </View>
@@ -252,11 +247,44 @@ function CustomProfissionalDrawerContent(props) {
 
 export default function ProfissionalLayout() {
   const { tema } = useAcessibilidade();
+  const [saindo, setSaindo] = useState(false);
+
+  async function executarLogout(navigation) {
+    try {
+      if (navigation && typeof navigation.closeDrawer === 'function') {
+        navigation.closeDrawer();
+      }
+      setSaindo(true);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await signOut(auth);
+    } catch (error) {
+      setSaindo(false);
+      console.error('Erro ao encerrar sessão:', error);
+    }
+  }
+
+  if (saindo || !auth.currentUser) {
+    return (
+      <View
+        style={{
+          flex: 1,
+          backgroundColor: tema?.bgPrimary || '#1E201E',
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}
+      >
+        <ActivityIndicator size="large" color={tema?.accent || '#FF98B9'} />
+      </View>
+    );
+  }
 
   return (
     <GestureHandlerRootView style={{ flex: 1 }}>
+      <ObservadorNotificacoesGrupo grupo="profissionais" />
       <Drawer
-        drawerContent={(props) => <CustomProfissionalDrawerContent {...props} />}
+        drawerContent={(props) => (
+          <CustomProfissionalDrawerContent {...props} onIniciarLogout={executarLogout} />
+        )}
         screenOptions={{
           ...obterOpcoesHeaderDrawer(tema),
           drawerStyle: {
@@ -272,18 +300,9 @@ export default function ProfissionalLayout() {
             options={{ title: item.label }}
           />
         ))}
-
-        {ROTAS_SECUNDARIAS_PROFISSIONAL.map((rota) => (
-          <Drawer.Screen
-            key={rota.name}
-            name={rota.name}
-            options={{
-              title: rota.title,
-              drawerItemStyle: { display: 'none' },
-              href: null,
-            }}
-          />
-        ))}
+        <Drawer.Screen name="agenda" options={{ drawerItemStyle: { display: 'none' } }} />
+        <Drawer.Screen name="agendar" options={{ drawerItemStyle: { display: 'none' } }} />
+        <Drawer.Screen name="editar-perfil" options={{ drawerItemStyle: { display: 'none' } }} />
       </Drawer>
 
       <BotaoAcessibilidade />

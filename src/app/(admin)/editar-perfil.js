@@ -1,9 +1,17 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { useNavigation, useRouter } from 'expo-router';
-import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc, serverTimestamp, updateDoc } from 'firebase/firestore';
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
+import { onAuthStateChanged, updateProfile } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
+} from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
@@ -20,7 +28,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { auth, db, storage } from '../../config/firebase';
+import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
 
 function formatarTelefone(valor) {
@@ -33,6 +41,21 @@ function formatarTelefone(valor) {
   return `(${digitos.slice(0, 2)}) ${digitos.slice(2, 7)}-${digitos.slice(7)}`;
 }
 
+function normalizarImagemExibicao(valor) {
+  if (typeof valor !== 'string' || !valor.trim()) return null;
+  const limpo = valor.trim();
+  if (
+    limpo.startsWith('http://') ||
+    limpo.startsWith('https://') ||
+    limpo.startsWith('file://') ||
+    limpo.startsWith('content://') ||
+    limpo.startsWith('data:image/')
+  ) {
+    return limpo;
+  }
+  return `data:image/jpeg;base64,${limpo}`;
+}
+
 export default function TelaEditarPerfilAdmin() {
   const navigation = useNavigation();
   const router = useRouter();
@@ -40,6 +63,7 @@ export default function TelaEditarPerfilAdmin() {
 
   const [carregando, setCarregando] = useState(true);
   const [salvando, setSalvando] = useState(false);
+  const [docIdUsuario, setDocIdUsuario] = useState(null);
 
   const [nome, setNome] = useState('');
   const [email, setEmail] = useState('');
@@ -67,14 +91,36 @@ export default function TelaEditarPerfilAdmin() {
       setEmail(user.email || '');
 
       try {
-        const snap = await getDoc(doc(db, 'usuarios', user.uid));
-        const dados = snap.exists() ? snap.data() : {};
+        let idEncontrado = user.uid;
+        let dados = {};
+
+        const snapDireto = await getDoc(doc(db, 'usuarios', user.uid));
+        if (snapDireto.exists()) {
+          dados = snapDireto.data();
+        } else if (user.email) {
+          const qEmail = query(
+            collection(db, 'usuarios'),
+            where('email', '==', user.email)
+          );
+          const snapEmail = await getDocs(qEmail);
+          if (!snapEmail.empty) {
+            idEncontrado = snapEmail.docs[0].id;
+            dados = snapEmail.docs[0].data();
+          }
+        }
+
+        setDocIdUsuario(idEncontrado);
+
+        const fotoSalva = normalizarImagemExibicao(
+          dados.fotoPerfil || dados.fotoUrl || dados.fotoURL || dados.avatar || null
+        );
+
         const inicial = {
           nome: dados.nome || user.displayName || '',
           telefone: formatarTelefone(dados.telefone || dados.whatsapp || ''),
           cargo: dados.cargo || 'Administrador(a)',
           bio: dados.bio || dados.observacoes || '',
-          fotoPerfil: dados.fotoPerfil || null,
+          fotoPerfil: fotoSalva,
         };
 
         setNome(inicial.nome);
@@ -114,6 +160,18 @@ export default function TelaEditarPerfilAdmin() {
     }
   }
 
+  function aplicarAssetImagem(asset) {
+    if (!asset) return;
+    if (asset.base64) {
+      const mime = asset.mimeType || 'image/jpeg';
+      setFotoPerfil(`data:${mime};base64,${asset.base64}`);
+      setFotoAlterada(true);
+    } else if (asset.uri) {
+      setFotoPerfil(asset.uri);
+      setFotoAlterada(true);
+    }
+  }
+
   async function escolherFotoDaGaleria() {
     const permissao = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permissao.granted) {
@@ -125,12 +183,12 @@ export default function TelaEditarPerfilAdmin() {
       mediaTypes: ['images'],
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.8,
+      quality: 0.35,
+      base64: true,
     });
 
-    if (!resultado.canceled && resultado.assets?.[0]?.uri) {
-      setFotoPerfil(resultado.assets[0].uri);
-      setFotoAlterada(true);
+    if (!resultado.canceled && resultado.assets?.[0]) {
+      aplicarAssetImagem(resultado.assets[0]);
     }
   }
 
@@ -144,12 +202,12 @@ export default function TelaEditarPerfilAdmin() {
     const resultado = await ImagePicker.launchCameraAsync({
       allowsEditing: true,
       aspect: [1, 1],
-      quality: 0.8,
+      quality: 0.35,
+      base64: true,
     });
 
-    if (!resultado.canceled && resultado.assets?.[0]?.uri) {
-      setFotoPerfil(resultado.assets[0].uri);
-      setFotoAlterada(true);
+    if (!resultado.canceled && resultado.assets?.[0]) {
+      aplicarAssetImagem(resultado.assets[0]);
     }
   }
 
@@ -175,19 +233,6 @@ export default function TelaEditarPerfilAdmin() {
     Alert.alert('Foto de Perfil', 'Escolha como deseja atualizar sua imagem:', opcoes);
   }
 
-  async function enviarFotoSeNecessario(uid, uri) {
-    if (!uri) return null;
-    if (uri.startsWith('http://') || uri.startsWith('https://')) {
-      return uri;
-    }
-
-    const resposta = await fetch(uri);
-    const blob = await resposta.blob();
-    const arquivoRef = ref(storage, `avatars/${uid}_${Date.now()}.jpg`);
-    await uploadBytes(arquivoRef, blob);
-    return await getDownloadURL(arquivoRef);
-  }
-
   async function salvarAlteracoes() {
     const user = auth.currentUser;
     if (!user) {
@@ -200,32 +245,45 @@ export default function TelaEditarPerfilAdmin() {
       return;
     }
 
+    if (fotoPerfil && fotoPerfil.length > 900000) {
+      Alert.alert(
+        'Imagem muito grande',
+        'A foto escolhida ficou muito pesada. Selecione outra ou recorte mais perto do rosto.'
+      );
+      return;
+    }
+
     setSalvando(true);
     try {
-      const urlFotoFinal = await enviarFotoSeNecessario(user.uid, fotoPerfil);
       const telefoneLimpo = telefone.replace(/\D/g, '');
+      const idDestino = docIdUsuario || user.uid;
 
       const dadosAtualizados = {
+        uid: user.uid,
+        email: user.email || email,
         nome: nome.trim(),
         telefone: telefoneLimpo,
         whatsapp: telefoneLimpo,
         cargo: cargo.trim() || 'Administrador(a)',
         bio: bio.trim(),
-        fotoPerfil: urlFotoFinal,
+        fotoPerfil: fotoPerfil || null,
         atualizadoEm: serverTimestamp(),
       };
 
-      await updateDoc(doc(db, 'usuarios', user.uid), dadosAtualizados);
+      await setDoc(doc(db, 'usuarios', idDestino), dadosAtualizados, { merge: true });
+
+      try {
+        await updateProfile(user, { displayName: dadosAtualizados.nome });
+      } catch {}
 
       const novoEstado = {
         nome: dadosAtualizados.nome,
         telefone: formatarTelefone(telefoneLimpo),
         cargo: dadosAtualizados.cargo,
         bio: dadosAtualizados.bio,
-        fotoPerfil: urlFotoFinal,
+        fotoPerfil: fotoPerfil || null,
       };
 
-      setFotoPerfil(urlFotoFinal);
       setFotoAlterada(false);
       setEstadoInicial(novoEstado);
 
@@ -234,7 +292,8 @@ export default function TelaEditarPerfilAdmin() {
       ]);
     } catch (error) {
       console.error('Erro ao guardar perfil:', error);
-      Alert.alert('Erro', 'Não foi possível guardar as alterações do perfil.');
+      const detalhe = error?.code ? ` (${error.code})` : '';
+      Alert.alert('Erro', `Não foi possível guardar as alterações do perfil${detalhe}.`);
     } finally {
       setSalvando(false);
     }

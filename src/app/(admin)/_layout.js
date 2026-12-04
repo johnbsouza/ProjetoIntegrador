@@ -1,10 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
 import { usePathname, useRouter } from 'expo-router';
 import { Drawer } from 'expo-router/drawer';
-import { onAuthStateChanged } from 'firebase/auth';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
 import { doc, getDoc } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
-import { Image, ScrollView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+  ActivityIndicator,
+  Alert,
+  Image,
+  Platform,
+  ScrollView,
+  StatusBar,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import BotaoAcessibilidade from '../../components/BotaoAcessibilidade';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
@@ -29,6 +40,7 @@ function ConteudoDrawerCustomizado(props) {
   const router = useRouter();
   const pathname = usePathname();
   const { tema, config } = useAcessibilidade();
+  const { onIniciarLogout } = props;
   const [perfil, setPerfil] = useState({
     nome: 'Lirium Esmalteria',
     fotoPerfil: null,
@@ -56,7 +68,9 @@ function ConteudoDrawerCustomizado(props) {
           });
         }
       } catch (error) {
-        console.error('Erro ao carregar foto do perfil no drawer:', error);
+        if (auth.currentUser) {
+          console.error('Erro ao carregar foto do perfil no drawer:', error);
+        }
         setPerfil({
           nome: user.displayName || 'Administrador',
           fotoPerfil: null,
@@ -74,120 +88,189 @@ function ConteudoDrawerCustomizado(props) {
     router.push(rota);
   }
 
+  function handleLogout() {
+    if (Platform.OS === 'web') {
+      if (window.confirm('Tem certeza de que deseja encerrar a sessão?')) {
+        onIniciarLogout?.(props.navigation);
+      }
+      return;
+    }
+
+    Alert.alert('Sair da Conta', 'Tem certeza de que deseja encerrar a sessão?', [
+      { text: 'Cancelar', style: 'cancel' },
+      {
+        text: 'Sair',
+        style: 'destructive',
+        onPress: () => onIniciarLogout?.(props.navigation),
+      },
+    ]);
+  }
+
   return (
-    <ScrollView
-      style={{ flex: 1, backgroundColor: tema.bgSurface }}
-      contentContainerStyle={{ paddingTop: 28, paddingBottom: 36, paddingHorizontal: 12 }}
-      showsVerticalScrollIndicator={false}
-    >
-      <View
-        style={[
-          styles.drawerHeader,
-          { borderBottomColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle },
-        ]}
+    <View style={{ flex: 1, backgroundColor: tema.bgSurface }}>
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={{ paddingTop: 28, paddingBottom: 24, paddingHorizontal: 12 }}
+        showsVerticalScrollIndicator={false}
       >
         <View
           style={[
-            styles.avatarContainer,
-            {
-              backgroundColor: tema.accent,
-              borderColor: tema.accentBorder,
-            },
+            styles.drawerHeader,
+            { borderBottomColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle },
           ]}
         >
-          {perfil.fotoPerfil ? (
-            <Image
-              source={{ uri: perfil.fotoPerfil }}
-              accessibilityLabel={`Foto de perfil de ${perfil.nome}`}
-              style={styles.avatarImagem}
-            />
-          ) : (
-            <Text
-              style={[
-                styles.avatarInicial,
-                { color: tema.textOnAccent, fontSize: tema.fontSize(17) },
-              ]}
-            >
-              {inicial}
-            </Text>
-          )}
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text
-            numberOfLines={1}
+          <View
             style={[
-              styles.drawerTitulo,
-              { color: tema.accent, fontSize: tema.fontSize(16) },
+              styles.avatarContainer,
+              {
+                backgroundColor: tema.accent,
+                borderColor: tema.accentBorder,
+              },
             ]}
           >
-            {perfil.nome}
-          </Text>
-          <Text
-            style={[
-              styles.drawerSub,
-              { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-            ]}
-          >
-            Painel Administrativo
-          </Text>
-        </View>
-      </View>
-
-      <View style={{ gap: 4 }}>
-        {ITENS_MENU.map((item) => {
-          const ativo =
-            item.matcher === '/(admin)'
-              ? pathname === '/(admin)' || pathname === '/'
-              : pathname?.endsWith(item.matcher);
-
-          return (
-            <TouchableOpacity
-              key={item.rota}
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityState={{ selected: ativo }}
-              style={[
-                styles.itemBtn,
-                {
-                  backgroundColor: ativo ? tema.bgElevated : 'transparent',
-                  minHeight: Math.max(46, tema.minTouchHeight),
-                },
-              ]}
-              onPress={() => navegarPara(item.rota)}
-            >
-              <Ionicons
-                name={item.icone}
-                size={20}
-                color={ativo ? tema.accent : tema.textSecondary}
-                accessible={false}
+            {perfil.fotoPerfil ? (
+              <Image
+                source={{ uri: perfil.fotoPerfil }}
+                accessibilityLabel={`Foto de perfil de ${perfil.nome}`}
+                style={styles.avatarImagem}
               />
+            ) : (
               <Text
                 style={[
-                  styles.itemTexto,
-                  {
-                    color: ativo ? tema.accent : tema.textSecondary,
-                    fontSize: tema.fontSize(14),
-                  },
+                  styles.avatarInicial,
+                  { color: tema.textOnAccent, fontSize: tema.fontSize(17) },
                 ]}
               >
-                {item.titulo}
+                {inicial}
               </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
-    </ScrollView>
+            )}
+          </View>
+          <View style={{ flex: 1 }}>
+            <Text
+              numberOfLines={1}
+              style={[
+                styles.drawerTitulo,
+                { color: tema.accent, fontSize: tema.fontSize(16) },
+              ]}
+            >
+              {perfil.nome}
+            </Text>
+            <Text
+              style={[
+                styles.drawerSub,
+                { color: tema.textSecondary, fontSize: tema.fontSize(12) },
+              ]}
+            >
+              Painel Administrativo
+            </Text>
+          </View>
+        </View>
+
+        <View style={{ gap: 4 }}>
+          {ITENS_MENU.map((item) => {
+            const ativo =
+              item.matcher === '/(admin)'
+                ? pathname === '/(admin)' || pathname === '/'
+                : pathname?.endsWith(item.matcher);
+
+            return (
+              <TouchableOpacity
+                key={item.rota}
+                hitSlop={tema.hitSlopPadrao}
+                accessibilityRole="button"
+                accessibilityState={{ selected: ativo }}
+                style={[
+                  styles.itemBtn,
+                  {
+                    backgroundColor: ativo ? tema.bgElevated : 'transparent',
+                    minHeight: Math.max(46, tema.minTouchHeight),
+                  },
+                ]}
+                onPress={() => navegarPara(item.rota)}
+              >
+                <Ionicons
+                  name={item.icone}
+                  size={20}
+                  color={ativo ? tema.accent : tema.textSecondary}
+                  accessible={false}
+                />
+                <Text
+                  style={[
+                    styles.itemTexto,
+                    {
+                      color: ativo ? tema.accent : tema.textSecondary,
+                      fontSize: tema.fontSize(14),
+                    },
+                  ]}
+                >
+                  {item.titulo}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </ScrollView>
+
+      <TouchableOpacity
+        hitSlop={tema.hitSlopPadrao}
+        accessibilityRole="button"
+        accessibilityLabel="Sair da conta"
+        style={[
+          styles.logoutBtn,
+          {
+            borderTopColor: tema.borderSubtle,
+            minHeight: tema.minTouchHeight + 12,
+          },
+        ]}
+        onPress={handleLogout}
+      >
+        <Ionicons name="log-out-outline" size={20} color={tema.danger} accessible={false} />
+        <Text style={[styles.logoutTexto, { color: tema.danger, fontSize: tema.fontSize(14) }]}>
+          Sair da conta
+        </Text>
+      </TouchableOpacity>
+    </View>
   );
 }
 
 export default function AdminLayout() {
   const { tema } = useAcessibilidade();
+  const [saindo, setSaindo] = useState(false);
+
+  async function executarLogout(navigation) {
+    try {
+      navigation?.closeDrawer?.();
+      setSaindo(true);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      await signOut(auth);
+    } catch (error) {
+      setSaindo(false);
+      console.error('Erro ao encerrar sessão:', error);
+    }
+  }
+
+  if (saindo || !auth.currentUser) {
+    return (
+      <View
+        style={{
+          flex: 1,
+          backgroundColor: tema?.bgPrimary || '#1E201E',
+          justifyContent: 'center',
+          alignItems: 'center',
+        }}
+      >
+        <ActivityIndicator size="large" color={tema?.accent || '#FF98B9'} />
+      </View>
+    );
+  }
 
   return (
     <View style={{ flex: 1, backgroundColor: tema.bgPrimary }}>
       <StatusBar barStyle="light-content" backgroundColor={tema.bgPrimary} translucent />
       <Drawer
-        drawerContent={(props) => <ConteudoDrawerCustomizado {...props} />}
+        drawerContent={(props) => (
+          <ConteudoDrawerCustomizado {...props} onIniciarLogout={executarLogout} />
+        )}
         screenOptions={{
           headerShown: false,
           drawerStyle: {
@@ -263,5 +346,16 @@ const styles = StyleSheet.create({
   },
   itemTexto: {
     fontWeight: '600',
+  },
+  logoutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 24,
+    paddingVertical: 16,
+    borderTopWidth: 1,
+  },
+  logoutTexto: {
+    fontWeight: 'bold',
   },
 });

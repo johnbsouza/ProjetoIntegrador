@@ -1,124 +1,136 @@
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { collection, onSnapshot, query } from 'firebase/firestore';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, View } from 'react-native';
+import { ActivityIndicator, LogBox, View } from 'react-native';
 import { auth, db } from '../config/firebase';
+import { AcessibilidadeProvider } from '../context/AcessibilidadeContext';
 import {
-  AcessibilidadeProvider,
-  useAcessibilidade,
-} from '../context/AcessibilidadeContext';
+  iniciarMonitoramentoNotificacoes,
+  registrarPushTokenUsuario,
+} from '../services/pushLirium';
+import { normalizarTexto } from '../utils/agendaLirium';
+import LoginTela from './index';
 
-function ConteudoRaizApp() {
+LogBox.ignoreLogs([
+  'Missing or insufficient permissions',
+  'FirebaseError: Missing or insufficient permissions',
+  "The action 'POP_TO_TOP' was not handled by any navigator",
+]);
+
+export default function RootLayout() {
   const router = useRouter();
   const segments = useSegments();
-  const { tema } = useAcessibilidade();
-
-  const [carregando, setCarregando] = useState(true);
-  const [usuarioLogado, setUsuarioLogado] = useState(false);
-  const [grupoAcesso, setGrupoAcesso] = useState(null);
-
-  const bgDark = tema?.bgDark || '#272A27';
-  const accent = tema?.accent || '#FF98B9';
+  const [user, setUser] = useState(undefined);
+  const [nivelAcesso, setNivelAcesso] = useState(null);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setCarregando(true);
+    let unsubUsuarios = null;
+    let unsubNotificacoes = null;
 
-      if (user) {
-        try {
-          const userDoc = await getDoc(doc(db, 'usuarios', user.uid));
-
-          let nivelAcesso = 'cliente';
-          if (userDoc.exists()) {
-            nivelAcesso = String(userDoc.data()?.nivelAcesso || 'cliente')
-              .trim()
-              .toLowerCase();
-          }
-
-          let grupo = '(cliente)';
-          if (nivelAcesso === 'admin' || nivelAcesso === 'administrador') {
-            grupo = '(admin)';
-          } else if (nivelAcesso === 'profissional') {
-            grupo = '(profissional)';
-          }
-
-          setGrupoAcesso(grupo);
-          setUsuarioLogado(true);
-        } catch (error) {
-          console.error('Erro ao verificar usuário:', error);
-          setGrupoAcesso('(cliente)');
-          setUsuarioLogado(true);
-        }
-      } else {
-        setUsuarioLogado(false);
-        setGrupoAcesso(null);
+    const unsubAuth = onAuthStateChanged(auth, (currentUser) => {
+      if (unsubUsuarios) {
+        unsubUsuarios();
+        unsubUsuarios = null;
+      }
+      if (unsubNotificacoes) {
+        unsubNotificacoes();
+        unsubNotificacoes = null;
       }
 
-      setCarregando(false);
+      if (!currentUser) {
+        setUser(null);
+        setNivelAcesso(null);
+        return;
+      }
+
+      setUser(currentUser);
+      registrarPushTokenUsuario(currentUser);
+
+      unsubUsuarios = onSnapshot(
+        query(collection(db, 'usuarios')),
+        (snap) => {
+          if (!auth.currentUser) return;
+          const emailAuth = normalizarTexto(currentUser.email);
+          const perfil = snap.docs
+            .map((d) => ({ id: d.id, ...d.data() }))
+            .find(
+              (u) =>
+                u.id === currentUser.uid ||
+                u.uid === currentUser.uid ||
+                u.userId === currentUser.uid ||
+                (emailAuth && normalizarTexto(u.email) === emailAuth)
+            );
+
+          const nivel = normalizarTexto(
+            perfil?.nivelAcesso || perfil?.cargo || perfil?.role || 'cliente'
+          );
+          setNivelAcesso(nivel);
+
+          if (unsubNotificacoes) {
+            unsubNotificacoes();
+          }
+
+          unsubNotificacoes = iniciarMonitoramentoNotificacoes({
+            uid: currentUser.uid,
+            docId: perfil?.id || currentUser.uid,
+            ids: [currentUser.uid, perfil?.id, perfil?.uid, perfil?.userId].filter(Boolean),
+            email: currentUser.email || perfil?.email || null,
+            nivelAcesso: nivel,
+          });
+        },
+        () => {
+          if (auth.currentUser) {
+            setNivelAcesso('cliente');
+          }
+        }
+      );
     });
 
-    return () => unsubscribe();
+    return () => {
+      unsubAuth();
+      if (unsubUsuarios) unsubUsuarios();
+      if (unsubNotificacoes) unsubNotificacoes();
+    };
   }, []);
 
   useEffect(() => {
-    if (carregando) return;
+    if (!user || !nivelAcesso) return;
 
-    const rotaAtual = segments[0];
-
-    if (!usuarioLogado) {
-      if (
-        rotaAtual !== undefined &&
-        rotaAtual !== 'index' &&
-        rotaAtual !== 'cadastro' &&
-        rotaAtual !== 'esqueci-senha'
-      ) {
-        router.replace('/');
+    const grupoAtual = segments?.[0];
+    if (!grupoAtual || grupoAtual === 'index') {
+      if (nivelAcesso === 'admin' || nivelAcesso === 'administrador') {
+        router.replace('/(admin)');
+      } else if (nivelAcesso === 'profissional' || nivelAcesso === 'funcionario') {
+        router.replace('/(profissional)');
+      } else {
+        router.replace('/(cliente)');
       }
-      return;
     }
+  }, [user, nivelAcesso, segments, router]);
 
-    if (grupoAcesso && rotaAtual !== grupoAcesso) {
-      router.replace('/' + grupoAcesso);
-    }
-  }, [carregando, usuarioLogado, grupoAcesso, segments, router]);
-
-  if (carregando) {
+  if (user === undefined) {
     return (
-      <View
-        style={{
-          flex: 1,
-          justifyContent: 'center',
-          alignItems: 'center',
-          backgroundColor: bgDark,
-        }}
-      >
-        <ActivityIndicator size="large" color={accent} />
+      <View style={{ flex: 1, backgroundColor: '#1E201E', justifyContent: 'center', alignItems: 'center' }}>
+        <ActivityIndicator size="large" color="#FF98B9" />
       </View>
     );
   }
 
-  return (
-    <Stack
-      screenOptions={{
-        headerShown: false,
-        contentStyle: { backgroundColor: bgDark },
-      }}
-    >
-      <Stack.Screen name="index" />
-      <Stack.Screen name="cadastro" />
-      <Stack.Screen name="esqueci-senha" />
-      <Stack.Screen name="(admin)" />
-      <Stack.Screen name="(cliente)" />
-      <Stack.Screen name="(profissional)" />
-    </Stack>
-  );
-}
+  const rotaPublica =
+    segments?.[0] === 'cadastro' || segments?.[0] === 'esqueci-senha';
 
-export default function RootLayout() {
+  if (!user && !rotaPublica) {
+    return (
+      <AcessibilidadeProvider>
+        <LoginTela />
+      </AcessibilidadeProvider>
+    );
+  }
+
   return (
     <AcessibilidadeProvider>
-      <ConteudoRaizApp />
+      <Stack screenOptions={{ headerShown: false }} />
     </AcessibilidadeProvider>
   );
 }

@@ -1,214 +1,219 @@
 import { Ionicons } from '@expo/vector-icons';
+import * as ImagePicker from 'expo-image-picker';
+import { useNavigation } from 'expo-router';
 import {
-    addDoc,
-    collection,
-    deleteDoc,
-    doc,
-    getDocs,
-    onSnapshot,
-    orderBy,
-    query,
-    serverTimestamp,
-    where,
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  onSnapshot,
+  query,
+  serverTimestamp,
 } from 'firebase/firestore';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-    ActivityIndicator,
-    Alert,
-    KeyboardAvoidingView,
-    Platform,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TextInput,
-    TouchableOpacity,
-    View,
+  ActivityIndicator,
+  Alert,
+  Image,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import BotaoAcessibilidade from '../../components/BotaoAcessibilidade';
-import { auth, db } from '../../config/firebase';
+import { db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
-
-let notifeeLib = null;
-try {
-  const mod = require('@notifee/react-native');
-  notifeeLib = mod?.default || mod;
-} catch {
-  notifeeLib = null;
-}
+import { enviarPushRemotoParaDestinatarios } from '../../services/pushLirium';
+import {
+  formatarDataChave,
+  normalizarTexto,
+  parseDataChave,
+} from '../../utils/agendaLirium';
 
 export default function AdminNotificacoesScreen() {
+  const navigation = useNavigation();
   const { tema } = useAcessibilidade();
 
   const bgDark = tema?.bgDark || '#1E201E';
   const cardBg = tema?.cardBg || '#2B2E2B';
   const accent = tema?.accent || '#FF98B9';
 
-  const [grupoDestino, setGrupoDestino] = useState('clientes');
+  const [usuarios, setUsuarios] = useState([]);
+  const [notificacoes, setNotificacoes] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+
+  const [publicoAlvo, setPublicoAlvo] = useState('clientes');
   const [destinatarioId, setDestinatarioId] = useState('todos');
-  const [listaDestinatarios, setListaDestinatarios] = useState([]);
-  const [carregandoUsuarios, setCarregandoUsuarios] = useState(false);
+  const [modalDestinatarioAberto, setModalDestinatarioAberto] = useState(false);
 
   const [titulo, setTitulo] = useState('');
   const [mensagem, setMensagem] = useState('');
-  const [imagemUrl, setImagemUrl] = useState('');
+  const [imagemSelecionada, setImagemSelecionada] = useState(null);
   const [enviando, setEnviando] = useState(false);
 
-  const [historico, setHistorico] = useState([]);
-  const [carregandoHistorico, setCarregandoHistorico] = useState(true);
-
   useEffect(() => {
-    carregarUsuariosPorGrupo(grupoDestino);
-    setDestinatarioId('todos');
-  }, [grupoDestino]);
+    const unsubUsuarios = onSnapshot(query(collection(db, 'usuarios')), (snap) => {
+      setUsuarios(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    });
 
-  useEffect(() => {
-    const q = query(
-      collection(db, 'notificacoes'),
-      orderBy('criadoEm', 'desc')
-    );
-
-    const unsubscribe = onSnapshot(
-      q,
-      (snapshot) => {
-        const itens = snapshot.docs.map((documento) => ({
-          id: documento.id,
-          ...documento.data(),
-        }));
-        setHistorico(itens);
-        setCarregandoHistorico(false);
+    const unsubNotificacoes = onSnapshot(
+      query(collection(db, 'notificacoes')),
+      (snap) => {
+        const lista = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => {
+            const segA = a.criadoEm?.seconds || 0;
+            const segB = b.criadoEm?.seconds || 0;
+            if (segB !== segA) return segB - segA;
+            return String(b.data || '').localeCompare(String(a.data || ''));
+          });
+        setNotificacoes(lista);
+        setCarregando(false);
       },
-      (error) => {
-        console.error('Erro ao carregar histórico de notificações:', error);
-        setCarregandoHistorico(false);
-      }
+      () => setCarregando(false)
     );
 
-    return () => unsubscribe();
+    return () => {
+      unsubUsuarios();
+      unsubNotificacoes();
+    };
   }, []);
 
-  async function carregarUsuariosPorGrupo(grupo) {
-    setCarregandoUsuarios(true);
-    try {
-      const nivelBusca = grupo === 'profissionais' ? 'profissional' : 'cliente';
-      const q = query(
-        collection(db, 'usuarios'),
-        where('nivelAcesso', '==', nivelBusca)
+  const listaDestinatarios = useMemo(() => {
+    return usuarios
+      .filter((u) => {
+        const nivel = normalizarTexto(u.nivelAcesso || u.cargo || u.role);
+        if (publicoAlvo === 'funcionarios') {
+          return nivel === 'profissional' || nivel === 'funcionario';
+        }
+        return nivel === 'cliente' || (!nivel && u.email);
+      })
+      .sort((a, b) =>
+        String(a.nome || a.email || '').localeCompare(String(b.nome || b.email || ''))
       );
-      const snapshot = await getDocs(q);
-      const usuarios = snapshot.docs.map((documento) => ({
-        id: documento.id,
-        nome: documento.data()?.nome || documento.data()?.email || 'Sem nome',
-        email: documento.data()?.email || '',
-      }));
-      setListaDestinatarios(usuarios);
-    } catch (error) {
-      console.error('Erro ao buscar destinatários:', error);
-      setListaDestinatarios([]);
-    } finally {
-      setCarregandoUsuarios(false);
-    }
+  }, [usuarios, publicoAlvo]);
+
+  const destinatarioSelecionadoObj = useMemo(
+    () => listaDestinatarios.find((u) => u.id === destinatarioId) || null,
+    [listaDestinatarios, destinatarioId]
+  );
+
+  function selecionarPublico(novoPublico) {
+    setPublicoAlvo(novoPublico);
+    setDestinatarioId('todos');
   }
 
-  async function exibirPreviewNotifee(tituloAviso, corpoAviso, urlImagem) {
-    if (!notifeeLib || typeof notifeeLib.requestPermission !== 'function') {
-      return;
-    }
-
+  async function escolherImagemGaleria() {
     try {
-      await notifeeLib.requestPermission();
-      const channelId = await notifeeLib.createChannel({
-        id: 'lirium_comunicados',
-        name: 'Comunicados Lirium',
-        importance: notifeeLib.AndroidImportance?.HIGH ?? 4,
-      });
-
-      const configNotificacao = {
-        title: tituloAviso,
-        body: corpoAviso,
-        android: {
-          channelId,
-          smallIcon: 'ic_launcher',
-          pressAction: { id: 'default' },
-        },
-      };
-
-      if (
-        urlImagem &&
-        urlImagem.trim().startsWith('http') &&
-        notifeeLib.AndroidStyle?.BIGPICTURE
-      ) {
-        configNotificacao.android.style = {
-          type: notifeeLib.AndroidStyle.BIGPICTURE,
-          picture: urlImagem.trim(),
-        };
+      const permissao = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permissao.granted) {
+        Alert.alert(
+          'Permissão necessária',
+          'Permita o acesso à galeria do celular para anexar uma imagem.'
+        );
+        return;
       }
 
-      await notifeeLib.displayNotification(configNotificacao);
-    } catch (error) {
-      console.warn('Prévia local Notifee indisponível:', error);
+      const resultado = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [16, 9],
+        quality: 0.45,
+        base64: true,
+      });
+
+      if (!resultado.canceled && resultado.assets?.[0]) {
+        const asset = resultado.assets[0];
+        if (asset.base64) {
+          const mime = asset.mimeType || 'image/jpeg';
+          setImagemSelecionada(`data:${mime};base64,${asset.base64}`);
+        } else if (asset.uri) {
+          setImagemSelecionada(asset.uri);
+        }
+      }
+    } catch (erro) {
+      console.error('Erro ao selecionar imagem:', erro);
+      Alert.alert('Erro', 'Não foi possível abrir a galeria de imagens.');
     }
   }
 
-  async function handleDispararNotificacao() {
+  async function dispararNotificacao() {
     if (!titulo.trim() || !mensagem.trim()) {
-      Alert.alert('Campos obrigatórios', 'Preencha o título e a mensagem do aviso.');
+      Alert.alert('Atenção', 'Preencha o título e a mensagem do aviso.');
       return;
     }
 
     setEnviando(true);
     try {
-      const destinatarioSelecionado =
-        destinatarioId === 'todos'
-          ? null
-          : listaDestinatarios.find((u) => u.id === destinatarioId);
+      const isTodos = destinatarioId === 'todos' || !destinatarioSelecionadoObj;
+      const labelTodos =
+        publicoAlvo === 'funcionarios' ? 'Toda a Equipe' : 'Todos os Clientes';
 
-      await addDoc(collection(db, 'notificacoes'), {
+      const docRef = await addDoc(collection(db, 'notificacoes'), {
         titulo: titulo.trim(),
         mensagem: mensagem.trim(),
-        imagemUrl: imagemUrl.trim() || null,
-        destinatarioGrupo: grupoDestino,
-        destinatarioId: destinatarioId,
-        destinatarioNome:
-          destinatarioId === 'todos'
-            ? grupoDestino === 'profissionais'
-              ? 'Todos os Profissionais'
-              : 'Todos os Clientes'
-            : destinatarioSelecionado?.nome || 'Individual',
-        remetenteUid: auth.currentUser?.uid || null,
+        imagemUrl: imagemSelecionada || null,
+        publicoAlvo,
+        destinatarioId: isTodos ? 'todos' : destinatarioSelecionadoObj.id,
+        destinatarioUid: isTodos
+          ? null
+          : destinatarioSelecionadoObj.uid || destinatarioSelecionadoObj.id,
+        destinatarioEmail: isTodos ? null : destinatarioSelecionadoObj.email || null,
+        destinatarioNome: isTodos
+          ? labelTodos
+          : destinatarioSelecionadoObj.nome ||
+            destinatarioSelecionadoObj.email ||
+            'Usuário',
         lidaPor: [],
+        data: formatarDataChave(new Date()),
         criadoEm: serverTimestamp(),
       });
 
-      await exibirPreviewNotifee(titulo.trim(), mensagem.trim(), imagemUrl);
+      const tokensDestino = isTodos
+        ? listaDestinatarios.map((u) => u.expoPushToken).filter(Boolean)
+        : [destinatarioSelecionadoObj.expoPushToken].filter(Boolean);
+
+      await enviarPushRemotoParaDestinatarios({
+        tokens: tokensDestino,
+        titulo: titulo.trim(),
+        mensagem: mensagem.trim(),
+        dadosExtras: { notificacaoId: docRef.id },
+      });
 
       setTitulo('');
       setMensagem('');
-      setImagemUrl('');
-      Alert.alert('Sucesso', 'Notificação disparada com sucesso!');
-    } catch (error) {
-      console.error('Erro ao disparar notificação:', error);
-      Alert.alert('Erro', 'Não foi possível enviar a notificação.');
+      setImagemSelecionada(null);
+      Alert.alert('Sucesso', 'Notificação enviada com sucesso.');
+    } catch (erro) {
+      console.error('Erro ao disparar notificação:', erro);
+      Alert.alert(
+        'Erro',
+        'Não foi possível enviar a notificação. Tente escolher uma imagem menor.'
+      );
     } finally {
       setEnviando(false);
     }
   }
 
-  function confirmarExclusao(id) {
+  function confirmarExclusao(item) {
     Alert.alert(
-      'Remover aviso',
-      'Deseja apagar este comunicado do histórico?',
+      'Remover Aviso',
+      `Deseja remover "${item.titulo}" do histórico de avisos?`,
       [
         { text: 'Cancelar', style: 'cancel' },
         {
-          text: 'Apagar',
+          text: 'Remover',
           style: 'destructive',
           onPress: async () => {
             try {
-              await deleteDoc(doc(db, 'notificacoes', id));
-            } catch (error) {
-              console.error('Erro ao apagar notificação:', error);
-              Alert.alert('Erro', 'Não foi possível remover o comunicado.');
+              await deleteDoc(doc(db, 'notificacoes', item.id));
+            } catch (erro) {
+              console.error('Erro ao excluir notificação:', erro);
             }
           },
         },
@@ -216,258 +221,370 @@ export default function AdminNotificacoesScreen() {
     );
   }
 
-  function formatarData(timestamp) {
-    if (!timestamp?.toDate) return 'Agora mesmo';
-    const data = timestamp.toDate();
-    return data.toLocaleDateString('pt-BR', {
+  function formatarDataExibicao(item) {
+    if (item?.criadoEm?.toDate) {
+      const dt = item.criadoEm.toDate();
+      return dt.toLocaleDateString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+    const dt = parseDataChave(item?.data);
+    if (!dt) return 'Agora';
+    return dt.toLocaleDateString('pt-BR', {
       day: '2-digit',
       month: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
+      year: 'numeric',
     });
   }
 
+  const labelTodosAtual =
+    publicoAlvo === 'funcionarios'
+      ? `Toda a Equipe (${listaDestinatarios.length})`
+      : `Todos os Clientes (${listaDestinatarios.length})`;
+
+  const labelBotaoEnvio =
+    destinatarioId === 'todos'
+      ? publicoAlvo === 'funcionarios'
+        ? 'Enviar para Toda a Equipe'
+        : 'Enviar para Todos os Clientes'
+      : `Enviar para ${
+          destinatarioSelecionadoObj?.nome?.split(' ')[0] || 'Destinatário'
+        }`;
+
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: bgDark }]} edges={['bottom']}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
+    <SafeAreaView style={[styles.container, { backgroundColor: bgDark }]} edges={['top', 'bottom']}>
+      <View style={styles.appBar}>
+        <TouchableOpacity
+          style={styles.menuBtn}
+          onPress={() => navigation.openDrawer()}
+          activeOpacity={0.8}
         >
-          <View style={styles.header}>
-            <Text style={[styles.pageTitle, { color: accent }]}>Disparar Notificações</Text>
-            <Text style={styles.pageSubtitle}>
-              Envie avisos segmentados para clientes ou equipe do Lirium
-            </Text>
-          </View>
+          <Ionicons name="menu" size={24} color="#FFFFFF" />
+        </TouchableOpacity>
+        <Text style={[styles.appBarTitle, { color: accent }]}>Disparar Notificações</Text>
+        <View style={styles.menuBtnPlaceholder} />
+      </View>
 
-          <View style={[styles.card, { backgroundColor: cardBg }]}>
-            <Text style={styles.sectionLabel}>1. Público-alvo</Text>
-            <View style={styles.segmentContainer}>
-              <TouchableOpacity
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.header}>
+          <Text style={styles.subtitle}>
+            Envie avisos segmentados para clientes ou equipe do Lirium
+          </Text>
+        </View>
+
+        <View style={[styles.card, { backgroundColor: cardBg }]}>
+          <Text style={styles.sectionLabel}>1. Público-alvo</Text>
+          <View style={styles.segmentBar}>
+            <TouchableOpacity
+              style={[
+                styles.segmentBtn,
+                publicoAlvo === 'clientes' && { backgroundColor: accent },
+              ]}
+              onPress={() => selecionarPublico('clientes')}
+              activeOpacity={0.85}
+            >
+              <Ionicons
+                name="people-outline"
+                size={17}
+                color={publicoAlvo === 'clientes' ? '#1E201E' : '#D1D1D1'}
+              />
+              <Text
                 style={[
-                  styles.segmentButton,
-                  grupoDestino === 'clientes' && { backgroundColor: accent },
+                  styles.segmentText,
+                  publicoAlvo === 'clientes' && styles.segmentTextActive,
                 ]}
-                onPress={() => setGrupoDestino('clientes')}
-                activeOpacity={0.85}
               >
-                <Ionicons
-                  name="people-outline"
-                  size={18}
-                  color={grupoDestino === 'clientes' ? '#1E201E' : '#D1D1D1'}
-                />
-                <Text
-                  style={[
-                    styles.segmentText,
-                    grupoDestino === 'clientes' && styles.segmentTextActive,
-                  ]}
-                >
-                  Clientes
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[
-                  styles.segmentButton,
-                  grupoDestino === 'profissionais' && { backgroundColor: accent },
-                ]}
-                onPress={() => setGrupoDestino('profissionais')}
-                activeOpacity={0.85}
-              >
-                <Ionicons
-                  name="briefcase-outline"
-                  size={18}
-                  color={grupoDestino === 'profissionais' ? '#1E201E' : '#D1D1D1'}
-                />
-                <Text
-                  style={[
-                    styles.segmentText,
-                    grupoDestino === 'profissionais' && styles.segmentTextActive,
-                  ]}
-                >
-                  Funcionários
-                </Text>
-              </TouchableOpacity>
-            </View>
-
-            <Text style={styles.sectionLabel}>2. Destinatário</Text>
-            {carregandoUsuarios ? (
-              <ActivityIndicator color={accent} style={{ marginVertical: 10 }} />
-            ) : (
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                contentContainerStyle={styles.chipsRow}
-              >
-                <TouchableOpacity
-                  style={[
-                    styles.chip,
-                    destinatarioId === 'todos' && {
-                      backgroundColor: accent,
-                      borderColor: accent,
-                    },
-                  ]}
-                  onPress={() => setDestinatarioId('todos')}
-                >
-                  <Text
-                    style={[
-                      styles.chipText,
-                      destinatarioId === 'todos' && styles.chipTextActive,
-                    ]}
-                  >
-                    {grupoDestino === 'profissionais'
-                      ? 'Todos os Funcionários'
-                      : 'Todos os Clientes'}
-                  </Text>
-                </TouchableOpacity>
-
-                {listaDestinatarios.map((usuario) => {
-                  const selecionado = destinatarioId === usuario.id;
-                  return (
-                    <TouchableOpacity
-                      key={usuario.id}
-                      style={[
-                        styles.chip,
-                        selecionado && {
-                          backgroundColor: accent,
-                          borderColor: accent,
-                        },
-                      ]}
-                      onPress={() => setDestinatarioId(usuario.id)}
-                    >
-                      <Text
-                        style={[
-                          styles.chipText,
-                          selecionado && styles.chipTextActive,
-                        ]}
-                      >
-                        {usuario.nome}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            )}
-
-            <Text style={styles.sectionLabel}>3. Conteúdo do Aviso</Text>
-            <TextInput
-              style={styles.input}
-              placeholder={
-                grupoDestino === 'profissionais'
-                  ? 'Título (ex: Reunião de alinhamento)'
-                  : 'Título (ex: Promoção de Nail Art)'
-              }
-              placeholderTextColor="rgba(255,255,255,0.4)"
-              value={titulo}
-              onChangeText={setTitulo}
-            />
-
-            <TextInput
-              style={[styles.input, styles.textArea]}
-              placeholder="Escreva a mensagem completa..."
-              placeholderTextColor="rgba(255,255,255,0.4)"
-              value={mensagem}
-              onChangeText={setMensagem}
-              multiline
-              numberOfLines={4}
-              textAlignVertical="top"
-            />
-
-            <TextInput
-              style={styles.input}
-              placeholder="URL de imagem opcional (https://...)"
-              placeholderTextColor="rgba(255,255,255,0.4)"
-              value={imagemUrl}
-              onChangeText={setImagemUrl}
-              autoCapitalize="none"
-              keyboardType="url"
-            />
+                Clientes
+              </Text>
+            </TouchableOpacity>
 
             <TouchableOpacity
               style={[
-                styles.sendButton,
-                { backgroundColor: accent },
-                enviando && { opacity: 0.7 },
+                styles.segmentBtn,
+                publicoAlvo === 'funcionarios' && { backgroundColor: accent },
               ]}
-              onPress={handleDispararNotificacao}
-              disabled={enviando}
+              onPress={() => selecionarPublico('funcionarios')}
               activeOpacity={0.85}
             >
-              {enviando ? (
-                <ActivityIndicator color="#1E201E" />
-              ) : (
-                <>
-                  <Ionicons name="send" size={18} color="#1E201E" />
-                  <Text style={styles.sendButtonText}>
-                    {grupoDestino === 'profissionais'
-                      ? 'Enviar para Funcionários'
-                      : 'Enviar para Clientes'}
-                  </Text>
-                </>
-              )}
+              <Ionicons
+                name="briefcase-outline"
+                size={17}
+                color={publicoAlvo === 'funcionarios' ? '#1E201E' : '#D1D1D1'}
+              />
+              <Text
+                style={[
+                  styles.segmentText,
+                  publicoAlvo === 'funcionarios' && styles.segmentTextActive,
+                ]}
+              >
+                Funcionários
+              </Text>
             </TouchableOpacity>
           </View>
 
-          <View style={styles.historyHeader}>
-            <Text style={styles.historyTitle}>Últimos Avisos Disparados</Text>
-          </View>
-
-          {carregandoHistorico ? (
-            <ActivityIndicator color={accent} style={{ marginTop: 16 }} />
-          ) : historico.length === 0 ? (
-            <View style={[styles.emptyCard, { backgroundColor: cardBg }]}>
-              <Ionicons name="notifications-off-outline" size={32} color="#8E8E93" />
-              <Text style={styles.emptyText}>Nenhuma notificação enviada ainda.</Text>
+          <Text style={styles.sectionLabel}>2. Destinatário</Text>
+          <TouchableOpacity
+            style={styles.selectBox}
+            onPress={() => setModalDestinatarioAberto(true)}
+            activeOpacity={0.85}
+          >
+            <View style={styles.selectLeft}>
+              <Ionicons
+                name={destinatarioId === 'todos' ? 'people-circle-outline' : 'person-outline'}
+                size={19}
+                color={accent}
+              />
+              <Text numberOfLines={1} style={styles.selectValue}>
+                {destinatarioId === 'todos'
+                  ? labelTodosAtual
+                  : destinatarioSelecionadoObj?.nome ||
+                    destinatarioSelecionadoObj?.email ||
+                    'Selecionar'}
+              </Text>
             </View>
+            <Ionicons name="chevron-down" size={20} color="#BDBDBD" />
+          </TouchableOpacity>
+
+          <Text style={styles.sectionLabel}>3. Conteúdo do Aviso</Text>
+          <TextInput
+            style={styles.input}
+            placeholder="Título (ex: Reunião de alinhamento)"
+            placeholderTextColor="#8E8E93"
+            value={titulo}
+            onChangeText={setTitulo}
+          />
+
+          <TextInput
+            style={[styles.input, styles.textArea]}
+            placeholder="Escreva a mensagem completa..."
+            placeholderTextColor="#8E8E93"
+            multiline
+            textAlignVertical="top"
+            value={mensagem}
+            onChangeText={setMensagem}
+          />
+
+          <Text style={styles.sectionLabel}>4. Imagem (Opcional)</Text>
+          {!imagemSelecionada ? (
+            <TouchableOpacity
+              style={styles.imagePickerBtn}
+              onPress={escolherImagemGaleria}
+              activeOpacity={0.85}
+            >
+              <Ionicons name="image-outline" size={20} color={accent} />
+              <Text style={styles.imagePickerText}>
+                Escolher imagem da galeria do celular
+              </Text>
+            </TouchableOpacity>
           ) : (
-            historico.map((item) => {
-              const isProfissional = item.destinatarioGrupo === 'profissionais';
-              return (
-                <View key={item.id} style={[styles.historyCard, { backgroundColor: cardBg }]}>
-                  <View style={styles.historyCardTop}>
-                    <View
+            <View style={styles.previewContainer}>
+              <Image
+                source={{ uri: imagemSelecionada }}
+                style={styles.previewImage}
+                resizeMode="cover"
+              />
+              <View style={styles.previewActions}>
+                <TouchableOpacity
+                  style={styles.previewActionBtn}
+                  onPress={escolherImagemGaleria}
+                >
+                  <Ionicons name="swap-horizontal" size={16} color="#FFFFFF" />
+                  <Text style={styles.previewActionText}>Trocar</Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={[styles.previewActionBtn, styles.previewRemoveBtn]}
+                  onPress={() => setImagemSelecionada(null)}
+                >
+                  <Ionicons name="trash-outline" size={16} color="#FF8A80" />
+                  <Text style={[styles.previewActionText, { color: '#FF8A80' }]}>
+                    Remover
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          <TouchableOpacity
+            style={[styles.sendBtn, { backgroundColor: accent }]}
+            onPress={dispararNotificacao}
+            disabled={enviando}
+            activeOpacity={0.85}
+          >
+            {enviando ? (
+              <ActivityIndicator color="#1E201E" />
+            ) : (
+              <>
+                <Ionicons name="send" size={17} color="#1E201E" />
+                <Text style={styles.sendBtnText}>{labelBotaoEnvio}</Text>
+              </>
+            )}
+          </TouchableOpacity>
+        </View>
+
+        <View style={styles.listHeader}>
+          <Text style={styles.listTitle}>Últimos Avisos Disparados</Text>
+          <Text style={styles.listCount}>{notificacoes.length} envio(s)</Text>
+        </View>
+
+        {carregando ? (
+          <ActivityIndicator size="large" color={accent} style={{ marginTop: 24 }} />
+        ) : notificacoes.length === 0 ? (
+          <View style={[styles.emptyBox, { backgroundColor: cardBg }]}>
+            <Ionicons name="notifications-off-outline" size={34} color="#8E8E93" />
+            <Text style={styles.emptyText}>Nenhuma notificação enviada ainda.</Text>
+          </View>
+        ) : (
+          notificacoes.map((item) => {
+            const isEquipe = item.publicoAlvo === 'funcionarios';
+            return (
+              <View key={item.id} style={[styles.itemCard, { backgroundColor: cardBg }]}>
+                <View style={styles.itemTop}>
+                  <View
+                    style={[
+                      styles.audienceBadge,
+                      isEquipe ? styles.badgeEquipe : styles.badgeClientes,
+                    ]}
+                  >
+                    <Text
                       style={[
-                        styles.badge,
-                        {
-                          backgroundColor: isProfissional
-                            ? 'rgba(130, 177, 255, 0.18)'
-                            : 'rgba(255, 152, 185, 0.18)',
-                        },
+                        styles.audienceBadgeText,
+                        { color: isEquipe ? '#FFB74D' : accent },
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.badgeText,
-                          { color: isProfissional ? '#82B1FF' : accent },
-                        ]}
-                      >
-                        {isProfissional ? 'FUNCIONÁRIOS' : 'CLIENTES'} •{' '}
-                        {item.destinatarioNome || 'Todos'}
-                      </Text>
-                    </View>
-
-                    <TouchableOpacity
-                      onPress={() => confirmarExclusao(item.id)}
-                      hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                    >
-                      <Ionicons name="trash-outline" size={18} color="#FF6B6B" />
-                    </TouchableOpacity>
+                      {isEquipe ? 'EQUIPE' : 'CLIENTES'} • {item.destinatarioNome || 'Todos'}
+                    </Text>
                   </View>
 
-                  <Text style={styles.historyItemTitle}>{item.titulo}</Text>
-                  <Text style={styles.historyItemBody}>{item.mensagem}</Text>
-                  <Text style={styles.historyDate}>{formatarData(item.criadoEm)}</Text>
+                  <TouchableOpacity
+                    onPress={() => confirmarExclusao(item)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Ionicons name="trash-outline" size={17} color="#FF8A80" />
+                  </TouchableOpacity>
                 </View>
-              );
-            })
-          )}
-        </ScrollView>
-      </KeyboardAvoidingView>
+
+                <Text style={styles.itemTitle}>{item.titulo}</Text>
+                <Text style={styles.itemMsg}>{item.mensagem}</Text>
+
+                {!!item.imagemUrl && (
+                  <Image
+                    source={{ uri: item.imagemUrl }}
+                    style={styles.itemImage}
+                    resizeMode="cover"
+                  />
+                )}
+
+                <Text style={styles.itemDate}>{formatarDataExibicao(item)}</Text>
+              </View>
+            );
+          })
+        )}
+      </ScrollView>
+
+      <Modal
+        visible={modalDestinatarioAberto}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalDestinatarioAberto(false)}
+      >
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => setModalDestinatarioAberto(false)}
+        >
+          <Pressable
+            style={[styles.modalCard, { backgroundColor: cardBg }]}
+            onPress={() => {}}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: accent }]}>
+                Selecionar Destinatário
+              </Text>
+              <TouchableOpacity onPress={() => setModalDestinatarioAberto(false)}>
+                <Ionicons name="close" size={22} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={{ maxHeight: 340 }} showsVerticalScrollIndicator={false}>
+              <TouchableOpacity
+                style={[
+                  styles.optionRow,
+                  destinatarioId === 'todos' && {
+                    borderColor: accent,
+                    backgroundColor: 'rgba(255, 152, 185, 0.14)',
+                  },
+                ]}
+                onPress={() => {
+                  setDestinatarioId('todos');
+                  setModalDestinatarioAberto(false);
+                }}
+              >
+                <Text
+                  style={[
+                    styles.optionText,
+                    destinatarioId === 'todos' && {
+                      color: accent,
+                      fontWeight: 'bold',
+                    },
+                  ]}
+                >
+                  {labelTodosAtual}
+                </Text>
+                {destinatarioId === 'todos' && (
+                  <Ionicons name="checkmark-circle" size={20} color={accent} />
+                )}
+              </TouchableOpacity>
+
+              {listaDestinatarios.map((pessoa) => {
+                const ativo = destinatarioId === pessoa.id;
+                return (
+                  <TouchableOpacity
+                    key={pessoa.id}
+                    style={[
+                      styles.optionRow,
+                      ativo && {
+                        borderColor: accent,
+                        backgroundColor: 'rgba(255, 152, 185, 0.14)',
+                      },
+                    ]}
+                    onPress={() => {
+                      setDestinatarioId(pessoa.id);
+                      setModalDestinatarioAberto(false);
+                    }}
+                  >
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.optionText,
+                          ativo && { color: accent, fontWeight: 'bold' },
+                        ]}
+                      >
+                        {pessoa.nome || pessoa.email || 'Usuário'}
+                      </Text>
+                      {!!pessoa.email && (
+                        <Text numberOfLines={1} style={styles.optionSub}>
+                          {pessoa.email}
+                        </Text>
+                      )}
+                    </View>
+                    {ativo && (
+                      <Ionicons name="checkmark-circle" size={20} color={accent} />
+                    )}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       <BotaoAcessibilidade />
     </SafeAreaView>
@@ -478,81 +595,109 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  scrollContent: {
-    padding: 20,
-    paddingBottom: 90,
+  appBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.06)',
   },
-  header: {
-    marginBottom: 18,
+  menuBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: '#2B2E2B',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  pageTitle: {
-    fontSize: 22,
+  menuBtnPlaceholder: {
+    width: 38,
+    height: 38,
+  },
+  appBarTitle: {
+    fontSize: 18,
     fontWeight: 'bold',
   },
-  pageSubtitle: {
-    fontSize: 13,
+  scrollContent: {
+    padding: 18,
+    paddingBottom: 96,
+  },
+  header: {
+    marginBottom: 14,
+  },
+  subtitle: {
     color: 'rgba(255,255,255,0.65)',
-    marginTop: 4,
+    fontSize: 12,
+    textAlign: 'center',
   },
   card: {
     borderRadius: 20,
-    padding: 18,
+    padding: 16,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.08)',
-    marginBottom: 24,
+    marginBottom: 18,
   },
   sectionLabel: {
-    color: '#D1D1D1',
+    color: '#D8D8D8',
     fontSize: 13,
     fontWeight: '600',
-    marginBottom: 10,
-    marginTop: 4,
+    marginTop: 6,
+    marginBottom: 8,
   },
-  segmentContainer: {
+  segmentBar: {
     flexDirection: 'row',
     backgroundColor: '#1E201E',
     borderRadius: 14,
     padding: 4,
-    marginBottom: 16,
+    marginBottom: 8,
     gap: 6,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
   },
-  segmentButton: {
+  segmentBtn: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 11,
-    borderRadius: 11,
-    gap: 8,
+    gap: 7,
+    paddingVertical: 10,
+    borderRadius: 10,
   },
   segmentText: {
     color: '#D1D1D1',
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
   },
   segmentTextActive: {
     color: '#1E201E',
     fontWeight: 'bold',
   },
-  chipsRow: {
-    gap: 8,
-    paddingBottom: 14,
-  },
-  chip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 20,
+  selectBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     backgroundColor: '#383B38',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 13,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.1)',
+    marginBottom: 8,
   },
-  chipText: {
-    color: '#E0E0E0',
-    fontSize: 13,
+  selectLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+    paddingRight: 8,
   },
-  chipTextActive: {
-    color: '#1E201E',
-    fontWeight: 'bold',
+  selectValue: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '600',
+    flex: 1,
   },
   input: {
     backgroundColor: '#383B38',
@@ -561,83 +706,204 @@ const styles = StyleSheet.create({
     paddingVertical: 12,
     color: '#FFFFFF',
     fontSize: 14,
-    marginBottom: 12,
     borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.06)',
+    borderColor: 'rgba(255,255,255,0.08)',
+    marginBottom: 10,
   },
   textArea: {
     minHeight: 96,
+    paddingTop: 12,
   },
-  sendButton: {
+  imagePickerBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    height: 50,
+    gap: 10,
+    backgroundColor: '#383B38',
     borderRadius: 14,
+    paddingVertical: 14,
+    paddingHorizontal: 14,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: 'rgba(255, 152, 185, 0.45)',
+    marginBottom: 12,
+  },
+  imagePickerText: {
+    color: '#E0E0E0',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  previewContainer: {
+    backgroundColor: '#1E201E',
+    borderRadius: 14,
+    padding: 8,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  previewImage: {
+    width: '100%',
+    height: 150,
+    borderRadius: 10,
+  },
+  previewActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
     gap: 8,
+    marginTop: 8,
+  },
+  previewActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    backgroundColor: '#383B38',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  previewRemoveBtn: {
+    backgroundColor: 'rgba(255, 107, 107, 0.16)',
+  },
+  previewActionText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  sendBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    borderRadius: 14,
+    paddingVertical: 14,
     marginTop: 4,
   },
-  sendButtonText: {
+  sendBtnText: {
     color: '#1E201E',
+    fontSize: 14,
+    fontWeight: 'bold',
+  },
+  listHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
+  listTitle: {
+    color: '#FFFFFF',
     fontSize: 15,
     fontWeight: 'bold',
   },
-  historyHeader: {
-    marginBottom: 12,
+  listCount: {
+    color: '#9E9E9E',
+    fontSize: 12,
   },
-  historyTitle: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: 'bold',
-  },
-  emptyCard: {
+  emptyBox: {
     borderRadius: 16,
     padding: 28,
     alignItems: 'center',
     gap: 8,
-  },
-  emptyText: {
-    color: '#8E8E93',
-    fontSize: 14,
-  },
-  historyCard: {
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 12,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.06)',
   },
-  historyCardTop: {
+  emptyText: {
+    color: '#9E9E9E',
+    fontSize: 13,
+    textAlign: 'center',
+  },
+  itemCard: {
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  itemTop: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    justifyContent: 'space-between',
     marginBottom: 8,
     gap: 8,
   },
-  badge: {
-    paddingHorizontal: 10,
+  audienceBadge: {
+    paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 8,
     flexShrink: 1,
   },
-  badgeText: {
-    fontSize: 11,
+  badgeClientes: {
+    backgroundColor: 'rgba(255, 152, 185, 0.16)',
+  },
+  badgeEquipe: {
+    backgroundColor: 'rgba(255, 183, 77, 0.16)',
+  },
+  audienceBadgeText: {
+    fontSize: 10,
     fontWeight: 'bold',
   },
-  historyItemTitle: {
+  itemTitle: {
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: 'bold',
-    marginBottom: 4,
   },
-  historyItemBody: {
+  itemMsg: {
     color: '#D1D1D1',
     fontSize: 13,
+    marginTop: 4,
     lineHeight: 18,
-    marginBottom: 8,
   },
-  historyDate: {
+  itemImage: {
+    width: '100%',
+    height: 140,
+    borderRadius: 10,
+    marginTop: 10,
+  },
+  itemDate: {
     color: '#8E8E93',
     fontSize: 11,
+    marginTop: 8,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: 'bold',
+  },
+  optionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: '#383B38',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
+    marginBottom: 8,
+  },
+  optionText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+  },
+  optionSub: {
+    color: '#B0B0B0',
+    fontSize: 11,
+    marginTop: 2,
   },
 });

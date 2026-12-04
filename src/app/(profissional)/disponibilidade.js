@@ -1,569 +1,811 @@
 import { Ionicons } from '@expo/vector-icons';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
-    addDoc,
-    collection,
-    deleteDoc,
-    doc,
-    onSnapshot,
-    query,
-    serverTimestamp,
-    updateDoc,
-    where,
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  serverTimestamp,
+  setDoc,
+  where,
 } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
-    ActivityIndicator,
-    Alert,
-    ScrollView,
-    StyleSheet,
-    Switch,
-    Text,
-    TouchableOpacity,
-    View,
+  ActivityIndicator,
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TouchableOpacity,
+  View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import BotaoAcessibilidade from '../../components/BotaoAcessibilidade';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
+import {
+  agendamentoOcupaHorario,
+  diaEstaAberto,
+  formatarDataChave,
+  gerarSlotsMeiaHora,
+  obterHoraAgendamento,
+  pertenceAoProfissional,
+} from '../../utils/agendaLirium';
 
-const HORARIOS_DISPONIVEIS = ['09:00', '10:30', '13:00', '14:30', '16:00', '17:30'];
-const DIAS_SEMANA = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
-const MARCA_DIA_INTEIRO = 'DIA_INTEIRO';
+const DIAS_SEMANA_CURTOS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
-function gerarDias(quantidade = 10) {
-  const lista = [];
-  const base = new Date();
-  for (let i = 0; i < quantidade; i++) {
-    const dt = new Date(base);
-    dt.setDate(base.getDate() + i);
-    const yyyy = dt.getFullYear();
-    const mm = String(dt.getMonth() + 1).padStart(2, '0');
-    const dd = String(dt.getDate()).padStart(2, '0');
-    lista.push({
-      iso: `${yyyy}-${mm}-${dd}`,
-      diaSemana: DIAS_SEMANA[dt.getDay()],
-      diaNumero: dd,
-      formatada: `${dd}/${mm}/${yyyy}`,
-    });
-  }
-  return lista;
-}
+export default function ProfissionalDisponibilidadeScreen() {
+  const { tema } = useAcessibilidade();
 
-async function dispararAlertaNotifee(titulo, corpo) {
-  try {
-    const notifeeModule = await import('@notifee/react-native');
-    const notifee = notifeeModule.default;
-    await notifee.requestPermission();
-    const channelId = await notifee.createChannel({
-      id: 'lirium-profissional',
-      name: 'Alertas da Profissional',
-    });
-    await notifee.displayNotification({
-      title: titulo,
-      body: corpo,
-      android: {
-        channelId,
-        pressAction: { id: 'default' },
-      },
-    });
-  } catch {
-    Alert.alert(titulo, corpo);
-  }
-}
+  const bgDark = tema?.bgDark || '#1E201E';
+  const cardBg = tema?.cardBg || '#2B2E2B';
+  const accent = tema?.accent || '#FF98B9';
 
-export default function DisponibilidadeProfissionalScreen() {
-  const { tema, config } = useAcessibilidade();
-  const usuarioAtual = auth.currentUser;
-
-  const dias = useMemo(() => gerarDias(10), []);
-  const [diaSelecionado, setDiaSelecionado] = useState(() => dias[0]);
-  const [bloqueios, setBloqueios] = useState([]);
+  const [usuarioAuth, setUsuarioAuth] = useState(() => auth.currentUser);
   const [alertasAtivos, setAlertasAtivos] = useState(true);
+  const [dataSelecionada, setDataSelecionada] = useState(() => new Date());
+
+  const [modalCalendarioAberto, setModalCalendarioAberto] = useState(false);
+  const [mesCalendario, setMesCalendario] = useState(() => {
+    const hoje = new Date();
+    return new Date(hoje.getFullYear(), hoje.getMonth(), 1);
+  });
+
+  const [diaInteiroBloqueado, setDiaInteiroBloqueado] = useState(false);
+  const [horariosBloqueados, setHorariosBloqueados] = useState([]);
+  const [agendamentosClientesDia, setAgendamentosClientesDia] = useState(() => new Map());
   const [carregando, setCarregando] = useState(true);
-  const [salvandoHora, setSalvandoHora] = useState(null);
-  const [salvandoDia, setSalvandoDia] = useState(false);
+  const [salvando, setSalvando] = useState(false);
 
   useEffect(() => {
-    if (!usuarioAtual?.uid) {
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setUsuarioAuth(user);
+    });
+    return () => unsubAuth();
+  }, []);
+
+  const dataChaveAtual = useMemo(
+    () => formatarDataChave(dataSelecionada),
+    [dataSelecionada]
+  );
+
+  const slotsDoDia = useMemo(
+    () => gerarSlotsMeiaHora(dataSelecionada),
+    [dataSelecionada]
+  );
+
+  useEffect(() => {
+    if (!usuarioAuth?.uid || !dataChaveAtual) {
       setCarregando(false);
       return;
     }
 
-    const unsubUser = onSnapshot(
-      doc(db, 'usuarios', usuarioAtual.uid),
-      (snap) => {
-        if (snap.exists() && typeof snap.data()?.alertasProfissional === 'boolean') {
-          setAlertasAtivos(snap.data().alertasProfissional);
+    setCarregando(true);
+
+    const bloqueioRef = doc(
+      db,
+      'bloqueiosAgenda',
+      `${usuarioAuth.uid}_${dataChaveAtual}`
+    );
+
+    const unsubBloqueio = onSnapshot(
+      bloqueioRef,
+      (docSnap) => {
+        if (!docSnap.exists()) {
+          setDiaInteiroBloqueado(false);
+          setHorariosBloqueados([]);
+        } else {
+          const dados = docSnap.data();
+          setDiaInteiroBloqueado(Boolean(dados.diaInteiroBloqueado));
+          setHorariosBloqueados(
+            Array.isArray(dados.horariosBloqueados) ? dados.horariosBloqueados : []
+          );
         }
-      },
-      () => {}
-    );
-
-    const qBloqueios = query(
-      collection(db, 'bloqueios_profissional'),
-      where('idProfissional', '==', usuarioAtual.uid)
-    );
-
-    const unsubBloqueios = onSnapshot(
-      qBloqueios,
-      (snapshot) => {
-        const lista = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-        setBloqueios(lista);
         setCarregando(false);
       },
-      (error) => {
-        console.error('Erro ao carregar bloqueios:', error);
+      (erro) => {
+        console.error('Erro ao carregar disponibilidade:', erro);
         setCarregando(false);
       }
     );
 
-    return () => {
-      unsubUser();
-      unsubBloqueios();
-    };
-  }, [usuarioAtual?.uid]);
+    const qAgendamentos = query(
+      collection(db, 'agendamentos'),
+      where('data', '==', dataChaveAtual)
+    );
 
-  const bloqueiosDoDia = useMemo(() => {
-    if (!diaSelecionado) return { mapa: new Map(), diaInteiroId: null };
-    const mapa = new Map();
-    let diaInteiroId = null;
-
-    bloqueios.forEach((b) => {
-      if (b.data === diaSelecionado.iso) {
-        if (b.horario === MARCA_DIA_INTEIRO || b.diaInteiro === true) {
-          diaInteiroId = b.id;
-        } else if (b.horario) {
-          mapa.set(b.horario, b.id);
+    const unsubAgendamentos = onSnapshot(qAgendamentos, (snapshot) => {
+      const mapa = new Map();
+      snapshot.docs.forEach((docSnap) => {
+        const item = { id: docSnap.id, ...docSnap.data() };
+        if (
+          pertenceAoProfissional(item, usuarioAuth.uid, usuarioAuth.email) &&
+          agendamentoOcupaHorario(item)
+        ) {
+          const hora = obterHoraAgendamento(item);
+          if (hora) {
+            mapa.set(hora, item);
+          }
         }
-      }
+      });
+      setAgendamentosClientesDia(mapa);
     });
 
-    return { mapa, diaInteiroId };
-  }, [bloqueios, diaSelecionado]);
+    return () => {
+      unsubBloqueio();
+      unsubAgendamentos();
+    };
+  }, [usuarioAuth?.uid, usuarioAuth?.email, dataChaveAtual]);
 
-  const diaInteiroBloqueado = Boolean(bloqueiosDoDia.diaInteiroId);
+  const gradeDiasMes = useMemo(() => {
+    const ano = mesCalendario.getFullYear();
+    const mes = mesCalendario.getMonth();
+    const primeiroDiaSemana = new Date(ano, mes, 1).getDay();
+    const totalDiasMes = new Date(ano, mes + 1, 0).getDate();
 
-  async function alternarBloqueioDiaInteiro() {
-    if (!usuarioAtual?.uid || !diaSelecionado) return;
-    setSalvandoDia(true);
-
-    try {
-      if (bloqueiosDoDia.diaInteiroId) {
-        await deleteDoc(doc(db, 'bloqueios_profissional', bloqueiosDoDia.diaInteiroId));
-        if (alertasAtivos) {
-          await dispararAlertaNotifee(
-            'Dia liberado',
-            `O dia ${diaSelecionado.formatada} voltou a ficar disponível.`
-          );
-        }
-      } else {
-        await addDoc(collection(db, 'bloqueios_profissional'), {
-          idProfissional: usuarioAtual.uid,
-          data: diaSelecionado.iso,
-          horario: MARCA_DIA_INTEIRO,
-          diaInteiro: true,
-          motivo: 'Dia bloqueado / Folga',
-          criadoEm: serverTimestamp(),
-        });
-        if (alertasAtivos) {
-          await dispararAlertaNotifee(
-            'Dia bloqueado',
-            `O dia ${diaSelecionado.formatada} inteiro foi marcado como bloqueado.`
-          );
-        }
-      }
-    } catch (error) {
-      console.error('Erro ao alternar bloqueio do dia:', error);
-      Alert.alert('Erro', 'Não foi possível atualizar o bloqueio do dia.');
-    } finally {
-      setSalvandoDia(false);
+    const celulas = [];
+    for (let i = 0; i < primeiroDiaSemana; i += 1) {
+      celulas.push(null);
     }
+    for (let dia = 1; dia <= totalDiasMes; dia += 1) {
+      celulas.push(new Date(ano, mes, dia, 12, 0, 0));
+    }
+    while (celulas.length % 7 !== 0) {
+      celulas.push(null);
+    }
+    return celulas;
+  }, [mesCalendario]);
+
+  function alterarDia(deltaDias) {
+    setDataSelecionada((anterior) => {
+      const nova = new Date(anterior);
+      nova.setDate(nova.getDate() + deltaDias);
+      return nova;
+    });
   }
 
-  async function alternarBloqueioHorario(horario) {
-    if (!usuarioAtual?.uid || !diaSelecionado || diaInteiroBloqueado) return;
-    setSalvandoHora(horario);
+  function abrirSeletorCalendario() {
+    setMesCalendario(
+      new Date(dataSelecionada.getFullYear(), dataSelecionada.getMonth(), 1)
+    );
+    setModalCalendarioAberto(true);
+  }
 
+  function mudarMesCalendario(deltaMeses) {
+    setMesCalendario(
+      (anterior) => new Date(anterior.getFullYear(), anterior.getMonth() + deltaMeses, 1)
+    );
+  }
+
+  async function salvarEstadoBloqueio(novoDiaInteiro, novosHorarios) {
+    if (!usuarioAuth?.uid) return;
+    setSalvando(true);
     try {
-      const bloqueioId = bloqueiosDoDia.mapa.get(horario);
-      if (bloqueioId) {
-        await deleteDoc(doc(db, 'bloqueios_profissional', bloqueioId));
-        if (alertasAtivos) {
-          await dispararAlertaNotifee(
-            'Horário liberado',
-            `${diaSelecionado.formatada} às ${horario} voltou a ficar disponível.`
-          );
-        }
-      } else {
-        await addDoc(collection(db, 'bloqueios_profissional'), {
-          idProfissional: usuarioAtual.uid,
-          data: diaSelecionado.iso,
-          horario,
-          diaInteiro: false,
-          motivo: 'Pausa / Indisponível',
-          criadoEm: serverTimestamp(),
-        });
-        if (alertasAtivos) {
-          await dispararAlertaNotifee(
-            'Horário bloqueado',
-            `${diaSelecionado.formatada} às ${horario} foi marcado como bloqueado.`
-          );
-        }
-      }
-    } catch (error) {
-      console.error('Erro ao alternar bloqueio:', error);
+      const bloqueioRef = doc(
+        db,
+        'bloqueiosAgenda',
+        `${usuarioAuth.uid}_${dataChaveAtual}`
+      );
+      await setDoc(
+        bloqueioRef,
+        {
+          profissionalId: usuarioAuth.uid,
+          data: dataChaveAtual,
+          diaInteiroBloqueado: novoDiaInteiro,
+          horariosBloqueados: novosHorarios,
+          atualizadoEm: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch (erro) {
+      console.error('Erro ao salvar bloqueio de agenda:', erro);
       Alert.alert('Erro', 'Não foi possível atualizar a disponibilidade.');
     } finally {
-      setSalvandoHora(null);
+      setSalvando(false);
     }
   }
 
-  async function alternarAlertas(novoValor) {
-    setAlertasAtivos(novoValor);
-    if (!usuarioAtual?.uid) return;
-    try {
-      await updateDoc(doc(db, 'usuarios', usuarioAtual.uid), {
-        alertasProfissional: novoValor,
-      });
-      if (novoValor) {
-        await dispararAlertaNotifee(
-          'Alertas ativados',
-          'Você receberá avisos ao bloquear ou liberar dias e horários na agenda.'
-        );
-      }
-    } catch (error) {
-      console.error('Erro ao salvar preferência de alertas:', error);
+  async function alternarDiaInteiro() {
+    if (!diaEstaAberto(dataSelecionada)) {
+      Alert.alert('Dia fechado', 'Sábados e domingos já ficam fechados por padrão.');
+      return;
     }
+    const proximoEstado = !diaInteiroBloqueado;
+    setDiaInteiroBloqueado(proximoEstado);
+    await salvarEstadoBloqueio(proximoEstado, horariosBloqueados);
   }
+
+  async function alternarSlotHorario(slot) {
+    if (agendamentosClientesDia.has(slot)) {
+      const ag = agendamentosClientesDia.get(slot);
+      Alert.alert(
+        'Horário com cliente agendada',
+        `Este horário está reservado para ${
+          ag?.clienteNome || 'uma cliente'
+        }. Para liberar, cancele o atendimento na tela Minha Agenda.`
+      );
+      return;
+    }
+
+    if (diaInteiroBloqueado) {
+      Alert.alert(
+        'Dia inteiro bloqueado',
+        'Desbloqueie o dia inteiro primeiro para gerenciar horários individuais.'
+      );
+      return;
+    }
+
+    const jaBloqueado = horariosBloqueados.includes(slot);
+    const proximaLista = jaBloqueado
+      ? horariosBloqueados.filter((h) => h !== slot)
+      : [...horariosBloqueados, slot].sort();
+
+    setHorariosBloqueados(proximaLista);
+    await salvarEstadoBloqueio(false, proximaLista);
+  }
+
+  const dataFormatadaBR = dataSelecionada.toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+
+  const labelDataCabecalho = dataSelecionada.toLocaleDateString('pt-BR', {
+    weekday: 'long',
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const labelMesCalendario = mesCalendario.toLocaleDateString('pt-BR', {
+    month: 'long',
+    year: 'numeric',
+  });
 
   return (
-    <View style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
+    <SafeAreaView style={[styles.container, { backgroundColor: bgDark }]} edges={['bottom']}>
       <ScrollView
-        contentContainerStyle={[
-          styles.content,
-          { paddingBottom: 96 + tema.espacoExtra, gap: 16 + tema.espacoExtra },
-        ]}
+        contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <View
-          style={[
-            styles.alertaCard,
-            {
-              backgroundColor: tema.bgSurface,
-              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-            },
-          ]}
-        >
-          <View style={{ flex: 1, marginRight: 12 }}>
-            <Text
-              style={[
-                styles.alertaTitulo,
-                { color: tema.textPrimary, fontSize: tema.fontSize(15) },
-              ]}
-            >
-              Alertas de Agenda e Bloqueios
-            </Text>
-            <Text
-              style={[
-                styles.alertaSub,
-                { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-              ]}
-            >
+        <View style={[styles.alertCard, { backgroundColor: cardBg }]}>
+          <View style={{ flex: 1, paddingRight: 12 }}>
+            <Text style={styles.alertTitle}>Alertas de Agenda e Bloqueios</Text>
+            <Text style={styles.alertSub}>
               Notificações locais ao alterar dias e horários
             </Text>
           </View>
           <Switch
             value={alertasAtivos}
-            onValueChange={alternarAlertas}
-            trackColor={{ false: tema.borderSubtle, true: tema.accentSoft }}
-            thumbColor={alertasAtivos ? tema.accent : tema.textMuted}
-            accessibilityLabel="Ativar alertas de agenda e bloqueios"
+            onValueChange={setAlertasAtivos}
+            trackColor={{ false: '#555', true: accent }}
+            thumbColor="#FFFFFF"
           />
         </View>
 
-        <Text
-          accessibilityRole="header"
-          style={[
-            styles.secaoTitulo,
-            { color: tema.accent, fontSize: tema.fontSize(15) },
-          ]}
-        >
-          1. Escolha o Dia
+        <Text style={[styles.sectionTitle, { color: accent }]}>
+          1. Escolha o Mês e o Dia
         </Text>
+        <View style={[styles.dateNavigator, { backgroundColor: cardBg }]}>
+          <TouchableOpacity style={styles.navArrow} onPress={() => alterarDia(-1)}>
+            <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
+          </TouchableOpacity>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.diasRow}>
-          {dias.map((item) => {
-            const ativo = diaSelecionado?.iso === item.iso;
-            const temBloqueioDia = bloqueios.some(
-              (b) => b.data === item.iso && (b.horario === MARCA_DIA_INTEIRO || b.diaInteiro === true)
-            );
+          <TouchableOpacity
+            style={styles.dateCenter}
+            onPress={abrirSeletorCalendario}
+            activeOpacity={0.8}
+          >
+            <View style={styles.dateTitleRow}>
+              <Ionicons name="calendar-outline" size={16} color={accent} />
+              <Text style={styles.dateMainText} numberOfLines={1}>
+                {labelDataCabecalho}
+              </Text>
+            </View>
+            <Text style={[styles.todayLink, { color: accent }]}>
+              Toque aqui para abrir mês e dia
+            </Text>
+          </TouchableOpacity>
 
-            return (
-              <TouchableOpacity
-                key={item.iso}
-                hitSlop={tema.hitSlopPadrao}
-                accessibilityRole="button"
-                accessibilityLabel={`${item.diaSemana}, ${item.formatada}${temBloqueioDia ? ', dia bloqueado' : ''}`}
-                accessibilityState={{ selected: ativo }}
-                style={[
-                  styles.diaCard,
-                  {
-                    minHeight: tema.minTouchHeight + 14,
-                    backgroundColor: ativo
-                      ? tema.accent
-                      : temBloqueioDia
-                        ? tema.dangerSoft
-                        : tema.bgSurface,
-                    borderColor: ativo
-                      ? tema.accent
-                      : temBloqueioDia
-                        ? tema.danger
-                        : config.altoContraste
-                          ? tema.accentBorder
-                          : tema.borderSubtle,
-                  },
-                ]}
-                onPress={() => setDiaSelecionado(item)}
-              >
-                <Text
-                  style={[
-                    styles.diaSemana,
-                    {
-                      color: ativo
-                        ? tema.textOnAccent
-                        : temBloqueioDia
-                          ? tema.danger
-                          : tema.textSecondary,
-                      fontSize: tema.fontSize(11),
-                    },
-                  ]}
-                >
-                  {item.diaSemana}
-                </Text>
-                <Text
-                  style={[
-                    styles.diaNumero,
-                    {
-                      color: ativo
-                        ? tema.textOnAccent
-                        : temBloqueioDia
-                          ? tema.danger
-                          : tema.textPrimary,
-                      fontSize: tema.fontSize(15),
-                    },
-                  ]}
-                >
-                  {item.diaNumero}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+          <TouchableOpacity style={styles.navArrow} onPress={() => alterarDia(1)}>
+            <Ionicons name="chevron-forward" size={22} color="#FFFFFF" />
+          </TouchableOpacity>
+        </View>
 
         <TouchableOpacity
-          hitSlop={tema.hitSlopPadrao}
-          accessibilityRole="button"
-          accessibilityLabel={
-            diaInteiroBloqueado
-              ? `Liberar dia ${diaSelecionado?.formatada}`
-              : `Bloquear dia inteiro ${diaSelecionado?.formatada}`
-          }
-          accessibilityState={{ disabled: salvandoDia, busy: salvandoDia }}
-          disabled={salvandoDia}
-          onPress={alternarBloqueioDiaInteiro}
+          activeOpacity={0.85}
+          onPress={alternarDiaInteiro}
+          disabled={salvando || !diaEstaAberto(dataSelecionada)}
           style={[
-            styles.btnDiaInteiro,
-            {
-              minHeight: tema.minTouchHeight + 8,
-              backgroundColor: diaInteiroBloqueado ? tema.dangerSoft : tema.bgSurface,
-              borderColor: diaInteiroBloqueado ? tema.danger : tema.accentBorder,
+            styles.blockDayCard,
+            { backgroundColor: cardBg },
+            diaInteiroBloqueado && {
+              borderColor: '#FF6B6B',
+              backgroundColor: 'rgba(255, 107, 107, 0.14)',
             },
           ]}
         >
-          {salvandoDia ? (
-            <ActivityIndicator size="small" color={diaInteiroBloqueado ? tema.danger : tema.accent} />
-          ) : (
-            <>
-              <Ionicons
-                name={diaInteiroBloqueado ? 'lock-open-outline' : 'calendar-outline'}
-                size={20}
-                color={diaInteiroBloqueado ? tema.danger : tema.accent}
-                accessible={false}
-              />
-              <View style={{ flex: 1 }}>
-                <Text
-                  style={[
-                    styles.btnDiaTitulo,
-                    {
-                      color: diaInteiroBloqueado ? tema.danger : tema.textPrimary,
-                      fontSize: tema.fontSize(14),
-                    },
-                  ]}
-                >
-                  {diaInteiroBloqueado
-                    ? `Dia ${diaSelecionado?.formatada} Bloqueado`
-                    : `Bloquear Dia Inteiro (${diaSelecionado?.formatada})`}
-                </Text>
-                <Text
-                  style={[
-                    styles.btnDiaSub,
-                    {
-                      color: diaInteiroBloqueado ? tema.danger : tema.textSecondary,
-                      fontSize: tema.fontSize(12),
-                    },
-                  ]}
-                >
-                  {diaInteiroBloqueado
-                    ? 'Toque para liberar este dia novamente'
-                    : 'Marca todo o dia como indisponível na agenda'}
-                </Text>
-              </View>
-            </>
-          )}
+          <Ionicons
+            name={diaInteiroBloqueado ? 'lock-closed' : 'calendar-outline'}
+            size={24}
+            color={diaInteiroBloqueado ? '#FF8A80' : accent}
+          />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.blockDayTitle}>
+              {diaInteiroBloqueado
+                ? `Dia Inteiro Bloqueado (${dataFormatadaBR})`
+                : `Bloquear Dia Inteiro (${dataFormatadaBR})`}
+            </Text>
+            <Text style={styles.blockDaySub}>
+              {diaInteiroBloqueado
+                ? 'Toque novamente para liberar este dia na agenda'
+                : 'Marca todo o dia como indisponível na agenda'}
+            </Text>
+          </View>
         </TouchableOpacity>
 
-        <Text
-          accessibilityRole="header"
-          style={[
-            styles.secaoTitulo,
-            { color: tema.accent, fontSize: tema.fontSize(15) },
-          ]}
-        >
-          2. Bloquear ou Liberar Horários ({diaSelecionado?.formatada})
+        <View style={styles.sectionRow}>
+          <Text style={[styles.sectionTitle, { color: accent, marginBottom: 0 }]}>
+            2. Bloquear ou Liberar Horários ({dataFormatadaBR})
+          </Text>
+          {salvando && <ActivityIndicator size="small" color={accent} />}
+        </View>
+        <Text style={styles.hoursHint}>
+          Seg a Sex • 08:00 às 20:00 (intervalos de 30 minutos)
         </Text>
 
         {carregando ? (
-          <ActivityIndicator size="large" color={tema.accent} style={{ marginVertical: 20 }} />
+          <ActivityIndicator size="large" color={accent} style={{ marginTop: 24 }} />
+        ) : !diaEstaAberto(dataSelecionada) ? (
+          <View style={[styles.closedBox, { backgroundColor: cardBg }]}>
+            <Ionicons name="lock-closed-outline" size={26} color={accent} />
+            <Text style={styles.closedTitle}>Fechado neste dia</Text>
+            <Text style={styles.closedSub}>
+              Atendimento de segunda a sexta-feira, das 08:00 às 20:00.
+            </Text>
+          </View>
         ) : (
-          <View style={[styles.gradeHorarios, { gap: 10 + tema.espacoExtra }]}>
-            {HORARIOS_DISPONIVEIS.map((horario) => {
-              const bloqueado = diaInteiroBloqueado || bloqueiosDoDia.mapa.has(horario);
-              const emProcesso = salvandoHora === horario;
+          <View style={styles.slotsGrid}>
+            {slotsDoDia.map((slot) => {
+              const agendamentoCliente = agendamentosClientesDia.get(slot);
+              const ocupadoPorCliente = Boolean(agendamentoCliente);
+              const bloqueadoManual =
+                diaInteiroBloqueado || horariosBloqueados.includes(slot);
 
               return (
                 <TouchableOpacity
-                  key={horario}
-                  hitSlop={tema.hitSlopPadrao}
-                  accessibilityRole="button"
-                  accessibilityLabel={`${horario}, ${bloqueado ? 'bloqueado' : 'disponível'}`}
-                  accessibilityState={{ disabled: emProcesso || diaInteiroBloqueado, busy: emProcesso }}
-                  disabled={emProcesso || diaInteiroBloqueado}
-                  onPress={() => alternarBloqueioHorario(horario)}
+                  key={slot}
+                  activeOpacity={0.82}
+                  onPress={() => alternarSlotHorario(slot)}
                   style={[
-                    styles.slotHora,
-                    {
-                      minHeight: tema.minTouchHeight + 10,
-                      backgroundColor: bloqueado ? tema.dangerSoft : tema.bgSurface,
-                      borderColor: bloqueado
-                        ? tema.danger
-                        : config.altoContraste
-                          ? tema.accentBorder
-                          : tema.borderSubtle,
-                      opacity: diaInteiroBloqueado ? 0.75 : 1,
-                    },
+                    styles.slotCard,
+                    { backgroundColor: cardBg },
+                    ocupadoPorCliente
+                      ? styles.slotAgendado
+                      : bloqueadoManual
+                        ? styles.slotBloqueado
+                        : styles.slotDisponivel,
                   ]}
                 >
-                  {emProcesso ? (
-                    <ActivityIndicator size="small" color={bloqueado ? tema.danger : tema.accent} />
-                  ) : (
-                    <>
-                      <View style={styles.slotTopo}>
-                        <Ionicons
-                          name={bloqueado ? 'lock-closed' : 'checkmark-circle-outline'}
-                          size={16}
-                          color={bloqueado ? tema.danger : tema.success}
-                          accessible={false}
-                        />
-                        <Text
-                          style={[
-                            styles.slotHoraTexto,
-                            {
-                              color: bloqueado ? tema.danger : tema.textPrimary,
-                              fontSize: tema.fontSize(15),
-                            },
-                          ]}
-                        >
-                          {horario}
-                        </Text>
-                      </View>
-                      <Text
-                        style={[
-                          styles.slotEstado,
-                          {
-                            color: bloqueado ? tema.danger : tema.success,
-                            fontSize: tema.fontSize(11),
-                          },
-                        ]}
-                      >
-                        {diaInteiroBloqueado
-                          ? 'Dia bloqueado'
-                          : bloqueado
-                            ? 'Bloqueado'
-                            : 'Disponível'}
-                      </Text>
-                    </>
-                  )}
+                  <View style={styles.slotTopRow}>
+                    <Ionicons
+                      name={
+                        ocupadoPorCliente
+                          ? 'person'
+                          : bloqueadoManual
+                            ? 'close-circle-outline'
+                            : 'checkmark-circle-outline'
+                      }
+                      size={16}
+                      color={
+                        ocupadoPorCliente
+                          ? '#FFB74D'
+                          : bloqueadoManual
+                            ? '#FF8A80'
+                            : '#81C784'
+                      }
+                    />
+                    <Text style={styles.slotTime}>{slot}</Text>
+                  </View>
+
+                  <Text
+                    numberOfLines={1}
+                    style={[
+                      styles.slotStatus,
+                      ocupadoPorCliente
+                        ? styles.statusAgendado
+                        : bloqueadoManual
+                          ? styles.statusBloqueado
+                          : styles.statusDisponivel,
+                    ]}
+                  >
+                    {ocupadoPorCliente
+                      ? agendamentoCliente.clienteNome || 'Agendado'
+                      : bloqueadoManual
+                        ? 'Bloqueado'
+                        : 'Disponível'}
+                  </Text>
                 </TouchableOpacity>
               );
             })}
           </View>
         )}
       </ScrollView>
-    </View>
+
+      <Modal
+        visible={modalCalendarioAberto}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalCalendarioAberto(false)}
+      >
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => setModalCalendarioAberto(false)}
+        >
+          <Pressable
+            style={[styles.modalCard, { backgroundColor: cardBg }]}
+            onPress={() => {}}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: accent }]}>
+                Selecionar Mês e Dia
+              </Text>
+              <TouchableOpacity onPress={() => setModalCalendarioAberto(false)}>
+                <Ionicons name="close" size={22} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.calMonthHeader}>
+              <TouchableOpacity
+                style={styles.calMonthArrow}
+                onPress={() => mudarMesCalendario(-1)}
+              >
+                <Ionicons name="chevron-back" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+
+              <Text style={styles.calMonthTitle}>{labelMesCalendario}</Text>
+
+              <TouchableOpacity
+                style={styles.calMonthArrow}
+                onPress={() => mudarMesCalendario(1)}
+              >
+                <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.calWeekRow}>
+              {DIAS_SEMANA_CURTOS.map((diaNome) => (
+                <Text key={diaNome} style={styles.calWeekLabel}>
+                  {diaNome}
+                </Text>
+              ))}
+            </View>
+
+            <View style={styles.calGrid}>
+              {gradeDiasMes.map((dataCell, idx) => {
+                if (!dataCell) {
+                  return <View key={`vazio-${idx}`} style={styles.calDayCell} />;
+                }
+
+                const chaveCell = formatarDataChave(dataCell);
+                const selecionado = chaveCell === dataChaveAtual;
+                const aberto = diaEstaAberto(dataCell);
+
+                return (
+                  <TouchableOpacity
+                    key={chaveCell}
+                    onPress={() => {
+                      setDataSelecionada(dataCell);
+                      setModalCalendarioAberto(false);
+                    }}
+                    style={[
+                      styles.calDayCell,
+                      styles.calDayBtn,
+                      !aberto && styles.calDayClosed,
+                      selecionado && { backgroundColor: accent },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.calDayText,
+                        !aberto && styles.calDayTextClosed,
+                        selecionado && styles.calDayTextSelected,
+                      ]}
+                    >
+                      {dataCell.getDate()}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.calFooterRow}>
+              <TouchableOpacity
+                style={[styles.todayBtn, { borderColor: accent }]}
+                onPress={() => {
+                  setDataSelecionada(new Date());
+                  setModalCalendarioAberto(false);
+                }}
+              >
+                <Text style={[styles.todayBtnText, { color: accent }]}>Ir para Hoje</Text>
+              </TouchableOpacity>
+              <Text style={styles.calLegend}>Sáb e Dom: Fechado</Text>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <BotaoAcessibilidade />
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
-  content: { padding: 16 },
-  alertaCard: {
+  container: {
+    flex: 1,
+  },
+  scrollContent: {
+    padding: 18,
+    paddingBottom: 96,
+  },
+  alertCard: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 14,
-    borderRadius: 14,
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 18,
     borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
   },
-  alertaTitulo: { fontWeight: 'bold' },
-  alertaSub: { marginTop: 2 },
-  secaoTitulo: { fontWeight: 'bold' },
-  diasRow: { gap: 8, paddingVertical: 2 },
-  diaCard: {
-    width: 62,
-    borderRadius: 12,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 8,
+  alertTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: 'bold',
   },
-  diaSemana: { fontWeight: '600' },
-  diaNumero: { fontWeight: 'bold', marginTop: 2 },
-  btnDiaInteiro: {
+  alertSub: {
+    color: '#BDBDBD',
+    fontSize: 12,
+    marginTop: 3,
+  },
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: 'bold',
+    marginBottom: 10,
+  },
+  sectionRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    padding: 14,
-    borderRadius: 14,
-    borderWidth: 1,
-  },
-  btnDiaTitulo: { fontWeight: 'bold' },
-  btnDiaSub: { marginTop: 2 },
-  gradeHorarios: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
     justifyContent: 'space-between',
+    marginBottom: 4,
   },
-  slotHora: {
-    width: '48%',
-    borderRadius: 12,
-    borderWidth: 1,
-    padding: 12,
+  hoursHint: {
+    color: 'rgba(255,255,255,0.6)',
+    fontSize: 12,
+    marginBottom: 12,
+  },
+  dateNavigator: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    marginBottom: 14,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
   },
-  slotTopo: {
+  navArrow: {
+    padding: 8,
+  },
+  dateCenter: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  dateTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
   },
-  slotHoraTexto: { fontWeight: 'bold' },
-  slotEstado: { fontWeight: '600', marginTop: 4 },
+  dateMainText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: 'bold',
+    textTransform: 'capitalize',
+  },
+  todayLink: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 3,
+  },
+  blockDayCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderRadius: 16,
+    padding: 15,
+    marginBottom: 20,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 152, 185, 0.35)',
+  },
+  blockDayTitle: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: 'bold',
+  },
+  blockDaySub: {
+    color: '#BDBDBD',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  closedBox: {
+    borderRadius: 16,
+    padding: 24,
+    alignItems: 'center',
+    gap: 6,
+  },
+  closedTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: 'bold',
+  },
+  closedSub: {
+    color: '#B0B0B0',
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  slotsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  slotCard: {
+    width: '31%',
+    borderRadius: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
+  slotDisponivel: {
+    borderColor: 'rgba(129, 199, 132, 0.35)',
+  },
+  slotBloqueado: {
+    backgroundColor: 'rgba(255, 107, 107, 0.14)',
+    borderColor: 'rgba(255, 107, 107, 0.45)',
+  },
+  slotAgendado: {
+    backgroundColor: 'rgba(255, 183, 77, 0.14)',
+    borderColor: 'rgba(255, 183, 77, 0.45)',
+  },
+  slotTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  slotTime: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: 'bold',
+  },
+  slotStatus: {
+    fontSize: 11,
+    marginTop: 3,
+    fontWeight: '600',
+  },
+  statusDisponivel: {
+    color: '#81C784',
+  },
+  statusBloqueado: {
+    color: '#FF8A80',
+  },
+  statusAgendado: {
+    color: '#FFB74D',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: 'bold',
+  },
+  calMonthHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#1E201E',
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginBottom: 12,
+  },
+  calMonthArrow: {
+    padding: 6,
+  },
+  calMonthTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: 'bold',
+    textTransform: 'capitalize',
+  },
+  calWeekRow: {
+    flexDirection: 'row',
+    marginBottom: 6,
+  },
+  calWeekLabel: {
+    width: '14.28%',
+    textAlign: 'center',
+    color: '#A0A0A0',
+    fontSize: 11,
+    fontWeight: 'bold',
+  },
+  calGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  calDayCell: {
+    width: '14.28%',
+    aspectRatio: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 2,
+  },
+  calDayBtn: {
+    borderRadius: 10,
+    backgroundColor: '#383B38',
+  },
+  calDayClosed: {
+    backgroundColor: 'transparent',
+    opacity: 0.4,
+  },
+  calDayText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  calDayTextClosed: {
+    color: '#8E8E93',
+  },
+  calDayTextSelected: {
+    color: '#1E201E',
+    fontWeight: 'bold',
+  },
+  calFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+  },
+  todayBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  todayBtnText: {
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  calLegend: {
+    color: '#9E9E9E',
+    fontSize: 11,
+  },
 });

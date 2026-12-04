@@ -1,618 +1,332 @@
 import { Ionicons } from '@expo/vector-icons';
-import {
-  collection,
-  doc,
-  onSnapshot,
-  query,
-  where,
-} from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
+import { collection, onSnapshot, query } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
-  FlatList,
-  RefreshControl,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import BotaoAcessibilidade from '../../components/BotaoAcessibilidade';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
+import {
+  agendamentoEstaConcluido,
+  agendamentoOcupaHorario,
+  extrairPercentualComissao,
+  extrairValorServico,
+  formatarMesChave,
+  normalizarTexto,
+  observarAgendamentosProfissional,
+  parseDataChave,
+} from '../../utils/agendaLirium';
 
-const COMISSAO_PADRAO_PERCENTUAL = 50;
+export default function ProfissionalGanhosScreen() {
+  const { tema } = useAcessibilidade();
 
-const PERIODOS = [
-  { id: 'hoje', label: 'Hoje' },
-  { id: 'semana', label: 'Semana' },
-  { id: 'mes', label: 'Mês' },
-];
+  const bgDark = tema?.bgDark || '#1E201E';
+  const cardBg = tema?.cardBg || '#2B2E2B';
+  const accent = tema?.accent || '#FF98B9';
 
-function formatarMoeda(valor) {
-  const numero = Number(valor) || 0;
-  return `R$ ${numero.toFixed(2).replace('.', ',')}`;
-}
-
-function normalizarStatus(status) {
-  const s = String(status || '').trim().toLowerCase();
-  if (s === 'concluido' || s === 'concluído') return 'concluido';
-  if (s === 'cancelado') return 'cancelado';
-  return 'confirmado';
-}
-
-function extrairPercentualComissao(dadosUsuario) {
-  if (!dadosUsuario) return COMISSAO_PADRAO_PERCENTUAL;
-  const bruto =
-    dadosUsuario.comissaoPorcentagem ??
-    dadosUsuario.percentualComissao ??
-    dadosUsuario.comissao ??
-    dadosUsuario.porcentagemComissao ??
-    COMISSAO_PADRAO_PERCENTUAL;
-
-  const limpo =
-    typeof bruto === 'string'
-      ? Number(bruto.replace('%', '').replace(',', '.').trim())
-      : Number(bruto);
-
-  if (!Number.isFinite(limpo) || limpo < 0) {
-    return COMISSAO_PADRAO_PERCENTUAL;
-  }
-  return Math.min(limpo, 100);
-}
-
-function extrairDataIso(item) {
-  const raw = item.data || item.dataAgendamento || '';
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw;
-  if (/^\d{2}\/\d{2}\/\d{4}$/.test(raw)) {
-    const [dd, mm, yyyy] = raw.split('/');
-    return `${yyyy}-${mm}-${dd}`;
-  }
-  return '';
-}
-
-function dentroDoPeriodo(dataIso, periodoId) {
-  if (!dataIso) return true;
-  const [y, m, d] = dataIso.split('-').map(Number);
-  const dataRef = new Date(y, m - 1, d);
-  const agora = new Date();
-  const hojeZero = new Date(agora.getFullYear(), agora.getMonth(), agora.getDate());
-
-  if (periodoId === 'hoje') {
-    return dataRef.getTime() === hojeZero.getTime();
-  }
-
-  if (periodoId === 'semana') {
-    const diaSemana = hojeZero.getDay();
-    const inicioSemana = new Date(hojeZero);
-    inicioSemana.setDate(hojeZero.getDate() - diaSemana);
-    const fimSemana = new Date(inicioSemana);
-    fimSemana.setDate(inicioSemana.getDate() + 6);
-    return dataRef >= inicioSemana && dataRef <= fimSemana;
-  }
-
-  return (
-    dataRef.getFullYear() === hojeZero.getFullYear() &&
-    dataRef.getMonth() === hojeZero.getMonth()
-  );
-}
-
-export default function GanhosComissoesScreen() {
-  const { tema, config } = useAcessibilidade();
-  const usuarioAtual = auth.currentUser;
-
-  const [periodo, setPeriodo] = useState('mes');
-  const [nomeProfissional, setNomeProfissional] = useState(
-    usuarioAtual?.displayName || 'Profissional'
-  );
-  const [percentualComissao, setPercentualComissao] = useState(
-    COMISSAO_PADRAO_PERCENTUAL
-  );
-  const [agendamentosProfissional, setAgendamentosProfissional] = useState([]);
+  const [usuarioAuth, setUsuarioAuth] = useState(() => auth.currentUser);
+  const [perfilProfissional, setPerfilProfissional] = useState(null);
+  const [agendamentos, setAgendamentos] = useState([]);
+  const [periodoFiltro, setPeriodoFiltro] = useState('mes');
   const [carregando, setCarregando] = useState(true);
-  const [atualizando, setAtualizando] = useState(false);
 
   useEffect(() => {
-    if (!usuarioAtual?.uid) {
-      setCarregando(false);
-      return;
-    }
-
-    const userRef = doc(db, 'usuarios', usuarioAtual.uid);
-    const unsubUser = onSnapshot(
-      userRef,
-      (snap) => {
-        if (snap.exists()) {
-          const dados = snap.data();
-          if (dados.nome) setNomeProfissional(dados.nome);
-          setPercentualComissao(extrairPercentualComissao(dados));
-        }
-      },
-      (error) => {
-        console.error('Erro ao carregar dados da profissional:', error);
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setUsuarioAuth(user);
+      if (!user) {
+        setPerfilProfissional(null);
+        setAgendamentos([]);
+        setCarregando(false);
       }
-    );
-
-    return () => unsubUser();
-  }, [usuarioAtual?.uid]);
+    });
+    return () => unsubAuth();
+  }, []);
 
   useEffect(() => {
-    if (!usuarioAtual?.uid) {
-      setAgendamentosProfissional([]);
+    if (!usuarioAuth) return;
+
+    const unsubUsuarios = onSnapshot(query(collection(db, 'usuarios')), (snapshot) => {
+      const emailAuth = normalizarTexto(usuarioAuth.email);
+      const encontrado = snapshot.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .find(
+          (u) =>
+            u.id === usuarioAuth.uid ||
+            u.uid === usuarioAuth.uid ||
+            u.userId === usuarioAuth.uid ||
+            (emailAuth && normalizarTexto(u.email) === emailAuth)
+        );
+      setPerfilProfissional(encontrado || null);
+    });
+
+    return () => unsubUsuarios();
+  }, [usuarioAuth]);
+
+  const referenciaProfissional = useMemo(() => {
+    if (!usuarioAuth) return null;
+    const ids = [
+      usuarioAuth.uid,
+      perfilProfissional?.id,
+      perfilProfissional?.uid,
+      perfilProfissional?.userId,
+    ].filter(Boolean);
+
+    return {
+      ids,
+      uid: usuarioAuth.uid,
+      docId: perfilProfissional?.id || usuarioAuth.uid,
+      email: usuarioAuth.email || perfilProfissional?.email || null,
+      nome: perfilProfissional?.nome || usuarioAuth.displayName || null,
+    };
+  }, [usuarioAuth, perfilProfissional]);
+
+  useEffect(() => {
+    if (!referenciaProfissional) {
       setCarregando(false);
       return;
     }
 
     setCarregando(true);
-    const docsMap = new Map();
-
-    function atualizarLista() {
-      const filtrados = Array.from(docsMap.values()).filter((item) => {
-        const profId = item.idProfissional || item.profissionalId || '';
-        return profId === usuarioAtual.uid && normalizarStatus(item.status) !== 'cancelado';
-      });
-
-      filtrados.sort((a, b) => {
-        const chaveA = `${extrairDataIso(a)} ${a.horario || ''}`;
-        const chaveB = `${extrairDataIso(b)} ${b.horario || ''}`;
-        return chaveB.localeCompare(chaveA);
-      });
-
-      setAgendamentosProfissional(filtrados);
-      setCarregando(false);
-      setAtualizando(false);
-    }
-
-    const qPrincipal = query(
-      collection(db, 'agendamentos'),
-      where('idProfissional', '==', usuarioAtual.uid)
-    );
-
-    const qLegado = query(
-      collection(db, 'agendamentos'),
-      where('profissionalId', '==', usuarioAtual.uid)
-    );
-
-    const unsubPrincipal = onSnapshot(
-      qPrincipal,
-      (snapshot) => {
-        snapshot.docChanges().forEach((change) => {
-          if (change.type === 'removed') {
-            docsMap.delete(change.doc.id);
-          } else {
-            docsMap.set(change.doc.id, { id: change.doc.id, ...change.doc.data() });
-          }
-        });
-        atualizarLista();
-      },
-      (error) => {
-        console.error('Erro ao buscar agendamentos para comissões:', error);
-        Alert.alert('Erro', 'Não foi possível calcular os ganhos.');
+    const unsub = observarAgendamentosProfissional(
+      referenciaProfissional,
+      (lista) => {
+        setAgendamentos(lista);
         setCarregando(false);
-        setAtualizando(false);
+      },
+      (erro) => {
+        console.error('Erro ao carregar comissões:', erro);
+        setCarregando(false);
       }
     );
 
-    const unsubLegado = onSnapshot(
-      qLegado,
-      (snapshot) => {
-        snapshot.docChanges().forEach((change) => {
-          if (change.type === 'removed') {
-            if (!snapshot.docs.some((d) => d.id === change.doc.id)) {
-              docsMap.delete(change.doc.id);
-            }
-          } else if (!docsMap.has(change.doc.id)) {
-            docsMap.set(change.doc.id, { id: change.doc.id, ...change.doc.data() });
-          }
-        });
-        atualizarLista();
-      },
-      () => {}
-    );
+    return () => unsub();
+  }, [referenciaProfissional]);
 
-    return () => {
-      unsubPrincipal();
-      unsubLegado();
-    };
-  }, [usuarioAtual?.uid]);
+  const percentualAtual = useMemo(
+    () => extrairPercentualComissao(perfilProfissional, 50),
+    [perfilProfissional]
+  );
 
-  const itensPeriodo = useMemo(() => {
-    return agendamentosProfissional.filter((item) =>
-      dentroDoPeriodo(extrairDataIso(item), periodo)
-    );
-  }, [agendamentosProfissional, periodo]);
+  const mesAtualChave = useMemo(() => formatarMesChave(new Date()), []);
+
+  const agendamentosFiltrados = useMemo(() => {
+    if (periodoFiltro === 'mes') {
+      return agendamentos.filter((item) =>
+        String(item.dataChave || '').startsWith(mesAtualChave)
+      );
+    }
+    return agendamentos;
+  }, [agendamentos, periodoFiltro, mesAtualChave]);
 
   const resumoFinanceiro = useMemo(() => {
-    const concluidos = itensPeriodo.filter(
-      (item) => normalizarStatus(item.status) === 'concluido'
-    );
-    const confirmados = itensPeriodo.filter(
-      (item) => normalizarStatus(item.status) === 'confirmado'
-    );
+    let totalComissaoConcluida = 0;
+    let totalBrutoConcluido = 0;
+    let totalComissaoPrevista = 0;
+    let qtdConcluidos = 0;
+    let qtdPendentes = 0;
 
-    const totalBrutoConcluido = concluidos.reduce(
-      (soma, item) => soma + (Number(item.preco) || 0),
-      0
-    );
-    const totalBrutoPrevisto = confirmados.reduce(
-      (soma, item) => soma + (Number(item.preco) || 0),
-      0
-    );
+    agendamentosFiltrados.forEach((item) => {
+      if (!agendamentoOcupaHorario(item)) return;
 
-    const comissaoLiberada = totalBrutoConcluido * (percentualComissao / 100);
-    const comissaoPrevista = totalBrutoPrevisto * (percentualComissao / 100);
-    const parteSalao = totalBrutoConcluido - comissaoLiberada;
-    const ticketMedio =
-      concluidos.length > 0 ? totalBrutoConcluido / concluidos.length : 0;
+      const valorServico = extrairValorServico(item);
+      const percItem =
+        item.comissaoPercentual !== undefined && item.comissaoPercentual !== null
+          ? Number(item.comissaoPercentual)
+          : percentualAtual;
+
+      const valorComissaoItem =
+        agendamentoEstaConcluido(item) && Number(item.valorComissao) > 0
+          ? Number(item.valorComissao)
+          : Number(((valorServico * percItem) / 100).toFixed(2));
+
+      if (agendamentoEstaConcluido(item)) {
+        totalComissaoConcluida += valorComissaoItem;
+        totalBrutoConcluido += valorServico;
+        qtdConcluidos += 1;
+      } else {
+        totalComissaoPrevista += valorComissaoItem;
+        qtdPendentes += 1;
+      }
+    });
 
     return {
-      quantidadeConcluidos: concluidos.length,
-      quantidadeConfirmados: confirmados.length,
+      totalComissaoConcluida,
       totalBrutoConcluido,
-      comissaoLiberada,
-      comissaoPrevista,
-      parteSalao,
-      ticketMedio,
+      totalComissaoPrevista,
+      qtdConcluidos,
+      qtdPendentes,
     };
-  }, [itensPeriodo, percentualComissao]);
+  }, [agendamentosFiltrados, percentualAtual]);
 
-  function handleRefresh() {
-    setAtualizando(true);
-    setTimeout(() => setAtualizando(false), 500);
+  function formatarMoeda(valor) {
+    const num = Number(valor) || 0;
+    return `R$ ${num.toFixed(2).replace('.', ',')}`;
   }
 
-  function renderItem({ item }) {
-    const statusNorm = normalizarStatus(item.status);
-    const ehConcluido = statusNorm === 'concluido';
-    const precoItem = Number(item.preco) || 0;
-    const comissaoItem = precoItem * (percentualComissao / 100);
-    const nomeCliente = item.nomeCliente || item.clienteNome || 'Cliente';
-    const nomeServico = item.nomeServico || item.servicoNome || 'Serviço';
-    const dataExibicao = item.dataFormatada || item.data || item.dataAgendamento || '';
-
-    return (
-      <View
-        accessible
-        accessibilityLabel={`${nomeServico}, ${ehConcluido ? 'concluído' : 'confirmado'}, valor ${formatarMoeda(precoItem)}, cliente ${nomeCliente}. Comissão de ${percentualComissao}%: ${formatarMoeda(comissaoItem)}`}
-        style={[
-          styles.cardItem,
-          {
-            backgroundColor: tema.bgSurface,
-            borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-          },
-        ]}
-      >
-        <View style={styles.cardTopo}>
-          <Text
-            style={[
-              styles.servicoNome,
-              { color: tema.textPrimary, fontSize: tema.fontSize(15) },
-            ]}
-          >
-            {nomeServico}
-          </Text>
-          <View
-            style={[
-              styles.statusTag,
-              {
-                backgroundColor: ehConcluido ? tema.successSoft : tema.infoSoft,
-                borderColor: ehConcluido ? tema.success : tema.info,
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.statusTagTexto,
-                {
-                  color: ehConcluido ? tema.success : tema.info,
-                  fontSize: tema.fontSize(11),
-                },
-              ]}
-            >
-              {ehConcluido ? 'Liberada' : 'Prevista'}
-            </Text>
-          </View>
-        </View>
-
-        <Text
-          style={[
-            styles.detalheTexto,
-            { color: tema.textMuted, fontSize: tema.fontSize(12) },
-          ]}
-        >
-          Cliente: {nomeCliente}
-          {dataExibicao ? ` • ${dataExibicao}` : ''}
-          {item.horario ? ` às ${item.horario}` : ''} • Bruto: {formatarMoeda(precoItem)}
-        </Text>
-
-        <View style={[styles.cardRodape, { borderTopColor: tema.borderSubtle }]}>
-          <Text
-            style={[
-              styles.comissaoLabel,
-              { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-            ]}
-          >
-            Comissão ({percentualComissao}%):
-          </Text>
-          <Text
-            style={[
-              styles.comissaoValor,
-              {
-                color: ehConcluido ? tema.success : tema.info,
-                fontSize: tema.fontSize(14),
-              },
-            ]}
-          >
-            {formatarMoeda(comissaoItem)}
-          </Text>
-        </View>
-      </View>
-    );
+  function formatarDataBR(dataChave) {
+    const dt = parseDataChave(dataChave);
+    if (!dt) return dataChave || '--/--/----';
+    return dt.toLocaleDateString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+    });
   }
 
   return (
-    <View style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      <View
-        style={[
-          styles.filtroBarra,
-          {
-            backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
-          },
-        ]}
+    <SafeAreaView style={[styles.container, { backgroundColor: bgDark }]} edges={['bottom']}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
       >
-        {PERIODOS.map((item) => {
-          const ativo = periodo === item.id;
-          return (
-            <TouchableOpacity
-              key={item.id}
-              hitSlop={tema.hitSlopPadrao}
-              accessibilityRole="button"
-              accessibilityLabel={`Filtrar por ${item.label}`}
-              accessibilityState={{ selected: ativo }}
-              style={[
-                styles.filtroPill,
-                {
-                  minHeight: tema.minTouchHeight,
-                  backgroundColor: ativo ? tema.accent : tema.bgElevated,
-                  borderColor: ativo
-                    ? tema.accent
-                    : config.altoContraste
-                      ? tema.accentBorder
-                      : tema.borderSubtle,
-                },
-              ]}
-              onPress={() => setPeriodo(item.id)}
-            >
-              <Text
-                style={[
-                  styles.filtroTexto,
-                  {
-                    color: ativo ? tema.textOnAccent : tema.textSecondary,
-                    fontSize: tema.fontSize(13),
-                  },
-                ]}
-              >
-                {item.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+        <View style={styles.header}>
+          <Text style={[styles.title, { color: accent }]}>Minhas Comissões</Text>
+          <Text style={styles.subtitle}>
+            Taxa configurada: {percentualAtual}% por atendimento concluído
+          </Text>
+        </View>
 
-      {carregando ? (
-        <View style={styles.centro}>
-          <ActivityIndicator size="large" color={tema.accent} />
-          <Text
-            style={[
-              styles.estadoTexto,
-              { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-            ]}
-          >
-            A calcular as suas comissões...
-          </Text>
-        </View>
-      ) : !usuarioAtual ? (
-        <View style={styles.centro}>
-          <Ionicons name="lock-closed-outline" size={44} color={tema.textMuted} accessible={false} />
-          <Text
-            style={[
-              styles.estadoTitulo,
-              { color: tema.textPrimary, fontSize: tema.fontSize(17) },
-            ]}
-          >
-            Sessão não encontrada
-          </Text>
-          <Text
-            style={[
-              styles.estadoTexto,
-              { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-            ]}
-          >
-            Inicie sessão na conta profissional para visualizar os seus ganhos.
-          </Text>
-        </View>
-      ) : (
-        <FlatList
-          data={itensPeriodo}
-          keyExtractor={(item) => item.id}
-          renderItem={renderItem}
-          contentContainerStyle={[
-            styles.listaContent,
-            {
-              paddingBottom: 96 + tema.espacoExtra,
-              gap: 12 + tema.espacoExtra,
-            },
-          ]}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={atualizando}
-              onRefresh={handleRefresh}
-              tintColor={tema.accent}
-              colors={[tema.accent]}
-            />
-          }
-          ListHeaderComponent={
-            <View style={styles.headerBloco}>
-              <View
-                style={[
-                  styles.destaqueCard,
-                  {
-                    backgroundColor: tema.bgSurface,
-                    borderColor: tema.accentBorder,
-                    marginBottom: 12 + tema.espacoExtra,
-                  },
-                ]}
+        <View style={[styles.segmentBar, { backgroundColor: cardBg }]}>
+          {[
+            { key: 'mes', label: 'Mês Atual' },
+            { key: 'todos', label: 'Todo o Período' },
+          ].map((aba) => {
+            const ativa = periodoFiltro === aba.key;
+            return (
+              <TouchableOpacity
+                key={aba.key}
+                style={[styles.segmentBtn, ativa && { backgroundColor: accent }]}
+                onPress={() => setPeriodoFiltro(aba.key)}
               >
-                <View style={styles.destaqueTopo}>
-                  <Text
-                    style={[
-                      styles.destaqueLabel,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                    ]}
-                  >
-                    Comissão Liberada
-                  </Text>
-                  <View
-                    style={[
-                      styles.badgePercentual,
-                      {
-                        backgroundColor: tema.accentSoft,
-                        borderColor: tema.accentBorder,
-                      },
-                    ]}
-                  >
-                    <Text
+                <Text style={[styles.segmentText, ativa && styles.segmentTextActive]}>
+                  {aba.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        <View style={[styles.heroCard, { backgroundColor: cardBg, borderColor: accent }]}>
+          <View style={styles.heroTopRow}>
+            <Text style={styles.heroLabel}>Comissão Disponível (Concluídos)</Text>
+            <View style={[styles.percentBadge, { backgroundColor: accent }]}>
+              <Text style={styles.percentBadgeText}>{percentualAtual}%</Text>
+            </View>
+          </View>
+
+          <Text style={[styles.heroValue, { color: accent }]}>
+            {formatarMoeda(resumoFinanceiro.totalComissaoConcluida)}
+          </Text>
+
+          <Text style={styles.heroSub}>
+            {resumoFinanceiro.qtdConcluidos} atendimento(s) concluído(s) • Total bruto:{' '}
+            {formatarMoeda(resumoFinanceiro.totalBrutoConcluido)}
+          </Text>
+        </View>
+
+        <View style={styles.miniGrid}>
+          <View style={[styles.miniCard, { backgroundColor: cardBg }]}>
+            <Ionicons name="time-outline" size={18} color="#FFB74D" />
+            <Text style={styles.miniLabel}>Previsto (Agendados)</Text>
+            <Text style={styles.miniValue}>
+              {formatarMoeda(resumoFinanceiro.totalComissaoPrevista)}
+            </Text>
+            <Text style={styles.miniHint}>
+              {resumoFinanceiro.qtdPendentes} pendente(s)
+            </Text>
+          </View>
+
+          <View style={[styles.miniCard, { backgroundColor: cardBg }]}>
+            <Ionicons name="checkmark-done-outline" size={18} color="#81C784" />
+            <Text style={styles.miniLabel}>Percentual Atual</Text>
+            <Text style={styles.miniValue}>{percentualAtual}%</Text>
+            <Text style={styles.miniHint}>Definido pelo Admin</Text>
+          </View>
+        </View>
+
+        <Text style={styles.sectionTitle}>Extrato de Atendimentos</Text>
+
+        {carregando ? (
+          <ActivityIndicator size="large" color={accent} style={{ marginTop: 24 }} />
+        ) : agendamentosFiltrados.filter(agendamentoOcupaHorario).length === 0 ? (
+          <View style={[styles.emptyBox, { backgroundColor: cardBg }]}>
+            <Ionicons name="cash-outline" size={34} color="#8E8E93" />
+            <Text style={styles.emptyText}>
+              Nenhum atendimento encontrado neste período.
+            </Text>
+          </View>
+        ) : (
+          agendamentosFiltrados
+            .filter(agendamentoOcupaHorario)
+            .map((item) => {
+              const concluido = agendamentoEstaConcluido(item);
+              const valorServico = extrairValorServico(item);
+              const percItem =
+                item.comissaoPercentual !== undefined && item.comissaoPercentual !== null
+                  ? Number(item.comissaoPercentual)
+                  : percentualAtual;
+              const valorComissaoItem =
+                concluido && Number(item.valorComissao) > 0
+                  ? Number(item.valorComissao)
+                  : Number(((valorServico * percItem) / 100).toFixed(2));
+
+              return (
+                <View key={item.id} style={[styles.itemCard, { backgroundColor: cardBg }]}>
+                  <View style={styles.itemTop}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.itemClient}>
+                        {item.clienteNome || 'Cliente'}
+                      </Text>
+                      <Text style={styles.itemDate}>
+                        {formatarDataBR(item.dataChave)} • {item.horaFormatada || '--:--'}
+                      </Text>
+                    </View>
+
+                    <View
                       style={[
-                        styles.badgePercentualTexto,
-                        { color: tema.accent, fontSize: tema.fontSize(11) },
+                        styles.statusBadge,
+                        concluido ? styles.badgeConcluido : styles.badgePendente,
                       ]}
                     >
-                      {percentualComissao}%
+                      <Text
+                        style={[
+                          styles.statusText,
+                          { color: concluido ? '#81C784' : '#FFB74D' },
+                        ]}
+                      >
+                        {concluido ? 'CONCLUÍDO' : 'AGUARDANDO'}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <Text style={styles.itemService}>
+                    {item.servicoNome || 'Serviço de Esmalteria'}
+                  </Text>
+
+                  <View style={styles.itemValuesRow}>
+                    <Text style={styles.itemBruto}>
+                      Serviço: {formatarMoeda(valorServico)}
+                    </Text>
+                    <Text style={[styles.itemComissao, { color: accent }]}>
+                      Comissão ({percItem}%): {formatarMoeda(valorComissaoItem)}
                     </Text>
                   </View>
                 </View>
+              );
+            })
+        )}
+      </ScrollView>
 
-                <Text
-                  style={[
-                    styles.valorDestaque,
-                    { color: tema.accent, fontSize: tema.fontSize(30) },
-                  ]}
-                >
-                  {formatarMoeda(resumoFinanceiro.comissaoLiberada)}
-                </Text>
-
-                <Text
-                  style={[
-                    styles.profissionalSub,
-                    { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                  ]}
-                >
-                  {nomeProfissional} • {resumoFinanceiro.quantidadeConcluidos}{' '}
-                  {resumoFinanceiro.quantidadeConcluidos === 1
-                    ? 'concluído'
-                    : 'concluídos'}{' '}
-                  • Prevista: {formatarMoeda(resumoFinanceiro.comissaoPrevista)} (
-                  {resumoFinanceiro.quantidadeConfirmados})
-                </Text>
-              </View>
-
-              <View
-                style={[
-                  styles.metricasRow,
-                  { gap: 10 + tema.espacoExtra, marginBottom: 18 + tema.espacoExtra },
-                ]}
-              >
-                <View
-                  style={[
-                    styles.metricaCard,
-                    {
-                      backgroundColor: tema.bgElevated,
-                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.metricaLabel,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                    ]}
-                  >
-                    Ticket Médio
-                  </Text>
-                  <Text
-                    style={[
-                      styles.metricaValor,
-                      { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-                    ]}
-                  >
-                    {formatarMoeda(resumoFinanceiro.ticketMedio)}
-                  </Text>
-                </View>
-
-                <View
-                  style={[
-                    styles.metricaCard,
-                    {
-                      backgroundColor: tema.bgElevated,
-                      borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.metricaLabel,
-                      { color: tema.textSecondary, fontSize: tema.fontSize(12) },
-                    ]}
-                  >
-                    Repasse Salão
-                  </Text>
-                  <Text
-                    style={[
-                      styles.metricaValorSecundario,
-                      { color: tema.info, fontSize: tema.fontSize(16) },
-                    ]}
-                  >
-                    {formatarMoeda(resumoFinanceiro.parteSalao)}
-                  </Text>
-                </View>
-              </View>
-
-              <Text
-                accessibilityRole="header"
-                style={[
-                  styles.secaoTitulo,
-                  { color: tema.accent, fontSize: tema.fontSize(15) },
-                ]}
-              >
-                Extrato do Período
-              </Text>
-            </View>
-          }
-          ListEmptyComponent={
-            <View style={styles.centro}>
-              <Ionicons name="wallet-outline" size={48} color={tema.textMuted} accessible={false} />
-              <Text
-                style={[
-                  styles.estadoTitulo,
-                  { color: tema.textPrimary, fontSize: tema.fontSize(17) },
-                ]}
-              >
-                Nenhum registro no período
-              </Text>
-              <Text
-                style={[
-                  styles.estadoTexto,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-                ]}
-              >
-                Os atendimentos confirmados e concluídos neste filtro aparecerão aqui.
-              </Text>
-            </View>
-          }
-        />
-      )}
-    </View>
+      <BotaoAcessibilidade />
+    </SafeAreaView>
   );
 }
 
@@ -620,136 +334,183 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  filtroBarra: {
-    flexDirection: 'row',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderBottomWidth: 1,
+  scrollContent: {
+    padding: 18,
+    paddingBottom: 96,
   },
-  filtroPill: {
-    flex: 1,
-    borderRadius: 20,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 10,
+  header: {
+    marginBottom: 14,
   },
-  filtroTexto: {
+  title: {
+    fontSize: 22,
     fontWeight: 'bold',
   },
-  listaContent: {
-    padding: 16,
-    flexGrow: 1,
+  subtitle: {
+    color: 'rgba(255,255,255,0.65)',
+    fontSize: 12,
+    marginTop: 4,
   },
-  headerBloco: {
-    marginBottom: 4,
+  segmentBar: {
+    flexDirection: 'row',
+    borderRadius: 14,
+    padding: 4,
+    marginBottom: 14,
+    gap: 6,
   },
-  destaqueCard: {
-    borderRadius: 16,
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 11,
+    alignItems: 'center',
+  },
+  segmentText: {
+    color: '#D1D1D1',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  segmentTextActive: {
+    color: '#1E201E',
+    fontWeight: 'bold',
+  },
+  heroCard: {
+    borderRadius: 20,
     padding: 18,
     borderWidth: 1,
+    marginBottom: 12,
   },
-  destaqueTopo: {
+  heroTopRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    gap: 8,
-    marginBottom: 8,
+    justifyContent: 'space-between',
   },
-  destaqueLabel: {
+  heroLabel: {
+    color: '#E0E0E0',
+    fontSize: 13,
     fontWeight: '600',
   },
-  badgePercentual: {
-    borderWidth: 1,
+  percentBadge: {
     paddingHorizontal: 10,
-    paddingVertical: 3,
-    borderRadius: 12,
+    paddingVertical: 4,
+    borderRadius: 20,
   },
-  badgePercentualTexto: {
+  percentBadgeText: {
+    color: '#1E201E',
+    fontSize: 12,
     fontWeight: 'bold',
   },
-  valorDestaque: {
+  heroValue: {
+    fontSize: 30,
     fontWeight: 'bold',
-    marginBottom: 4,
+    marginTop: 8,
   },
-  profissionalSub: {},
-  metricasRow: {
+  heroSub: {
+    color: '#B0B0B0',
+    fontSize: 12,
+    marginTop: 6,
+  },
+  miniGrid: {
     flexDirection: 'row',
-  },
-  metricaCard: {
-    flex: 1,
-    borderRadius: 12,
-    padding: 14,
-    borderWidth: 1,
-  },
-  metricaLabel: {
-    marginBottom: 4,
-  },
-  metricaValor: {
-    fontWeight: 'bold',
-  },
-  metricaValorSecundario: {
-    fontWeight: 'bold',
-  },
-  secaoTitulo: {
-    fontWeight: 'bold',
-  },
-  cardItem: {
-    borderRadius: 12,
-    padding: 14,
-    borderWidth: 1,
-  },
-  cardTopo: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     gap: 10,
-    marginBottom: 6,
+    marginBottom: 18,
   },
-  servicoNome: {
-    fontWeight: 'bold',
+  miniCard: {
     flex: 1,
-  },
-  statusTag: {
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 10,
+    borderRadius: 16,
+    padding: 14,
     borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
   },
-  statusTagTexto: {
+  miniLabel: {
+    color: '#BDBDBD',
+    fontSize: 12,
+    marginTop: 6,
+  },
+  miniValue: {
+    color: '#FFFFFF',
+    fontSize: 17,
     fontWeight: 'bold',
+    marginTop: 4,
   },
-  detalheTexto: {
+  miniHint: {
+    color: '#8E8E93',
+    fontSize: 11,
+    marginTop: 2,
+  },
+  sectionTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: 'bold',
     marginBottom: 10,
   },
-  cardRodape: {
+  emptyBox: {
+    borderRadius: 16,
+    padding: 28,
+    alignItems: 'center',
+    gap: 8,
+  },
+  emptyText: {
+    color: '#9E9E9E',
+    fontSize: 13,
+    textAlign: 'center',
+  },
+  itemCard: {
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
+  },
+  itemTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  itemClient: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: 'bold',
+  },
+  itemDate: {
+    color: '#A8A8A8',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  statusBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  badgeConcluido: {
+    backgroundColor: 'rgba(76, 175, 80, 0.18)',
+  },
+  badgePendente: {
+    backgroundColor: 'rgba(255, 183, 77, 0.18)',
+  },
+  statusText: {
+    fontSize: 10,
+    fontWeight: 'bold',
+  },
+  itemService: {
+    color: '#D8D8D8',
+    fontSize: 13,
+    marginTop: 8,
+  },
+  itemValuesRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    marginTop: 10,
     paddingTop: 8,
     borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.07)',
   },
-  comissaoLabel: {
-    fontWeight: '600',
+  itemBruto: {
+    color: '#B0B0B0',
+    fontSize: 12,
   },
-  comissaoValor: {
+  itemComissao: {
+    fontSize: 13,
     fontWeight: 'bold',
-  },
-  centro: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 50,
-    paddingHorizontal: 24,
-    gap: 10,
-  },
-  estadoTitulo: {
-    fontWeight: 'bold',
-    textAlign: 'center',
-  },
-  estadoTexto: {
-    textAlign: 'center',
-    lineHeight: 20,
   },
 });

@@ -1,5 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   collection,
   doc,
@@ -59,12 +60,25 @@ function obterNomeFallback(usuario) {
 export default function PainelCliente() {
   const router = useRouter();
   const { tema, config } = useAcessibilidade();
-  const usuarioAtual = auth.currentUser;
 
-  const [nomeCliente, setNomeCliente] = useState(() => obterNomeFallback(usuarioAtual));
+  const [usuarioAtual, setUsuarioAtual] = useState(() => auth.currentUser);
+  const [nomeCliente, setNomeCliente] = useState(() => obterNomeFallback(auth.currentUser));
   const [agendamentos, setAgendamentos] = useState([]);
   const [pacotes, setPacotes] = useState([]);
   const [carregando, setCarregando] = useState(true);
+
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setUsuarioAtual(user);
+      if (!user) {
+        setNomeCliente('Cliente');
+        setAgendamentos([]);
+        setPacotes([]);
+        setCarregando(false);
+      }
+    });
+    return () => unsubAuth();
+  }, []);
 
   const promocoesDestaque = useMemo(
     () => [
@@ -92,6 +106,7 @@ export default function PainelCliente() {
     const unsubscribe = onSnapshot(
       userRef,
       (snap) => {
+        if (!auth.currentUser) return;
         if (snap.exists()) {
           const dados = snap.data();
           const nomeDoc = (dados?.nome || dados?.nomeCompleto || '').trim();
@@ -101,7 +116,9 @@ export default function PainelCliente() {
         }
       },
       (error) => {
-        console.error('Erro ao buscar nome do cliente:', error);
+        if (auth.currentUser && error?.code !== 'permission-denied') {
+          console.error('Erro ao buscar nome do cliente:', error);
+        }
         setNomeCliente(obterNomeFallback(usuarioAtual));
       }
     );
@@ -110,19 +127,22 @@ export default function PainelCliente() {
   }, [usuarioAtual?.uid, usuarioAtual?.displayName, usuarioAtual?.email]);
 
   useEffect(() => {
+    if (!usuarioAtual?.uid) return;
     let ativo = true;
 
     async function carregarPacotes() {
       try {
         const snap = await getDocs(collection(db, 'pacotes'));
-        if (!ativo) return;
+        if (!ativo || !auth.currentUser) return;
         const lista = [];
         snap.forEach((docSnap) => {
           lista.push({ id: docSnap.id, ...docSnap.data() });
         });
         setPacotes(lista);
       } catch (error) {
-        console.error('Erro ao carregar pacotes na home:', error);
+        if (ativo && auth.currentUser && error?.code !== 'permission-denied') {
+          console.error('Erro ao carregar pacotes na home:', error);
+        }
       }
     }
 
@@ -130,7 +150,7 @@ export default function PainelCliente() {
     return () => {
       ativo = false;
     };
-  }, []);
+  }, [usuarioAtual?.uid]);
 
   useEffect(() => {
     if (!usuarioAtual?.uid) {
@@ -143,6 +163,7 @@ export default function PainelCliente() {
     const docsMap = new Map();
 
     function atualizarAgendamentos() {
+      if (!auth.currentUser) return;
       const lista = Array.from(docsMap.values()).filter((item) => {
         const cliId = item.clienteId || item.idCliente || '';
         return cliId === usuarioAtual.uid;
@@ -164,6 +185,7 @@ export default function PainelCliente() {
     const unsub1 = onSnapshot(
       qClienteId,
       (snap) => {
+        if (!auth.currentUser) return;
         snap.docChanges().forEach((change) => {
           if (change.type === 'removed') {
             docsMap.delete(change.doc.id);
@@ -174,7 +196,9 @@ export default function PainelCliente() {
         atualizarAgendamentos();
       },
       (error) => {
-        console.error('Erro ao carregar agendamentos do cliente:', error);
+        if (auth.currentUser && error?.code !== 'permission-denied') {
+          console.error('Erro ao carregar agendamentos do cliente:', error);
+        }
         setCarregando(false);
       }
     );
@@ -182,6 +206,7 @@ export default function PainelCliente() {
     const unsub2 = onSnapshot(
       qIdCliente,
       (snap) => {
+        if (!auth.currentUser) return;
         snap.docChanges().forEach((change) => {
           if (change.type === 'removed') {
             if (!snap.docs.some((d) => d.id === change.doc.id)) {
@@ -314,7 +339,7 @@ export default function PainelCliente() {
           hitSlop={tema.hitSlopPadrao}
           accessibilityRole="button"
           accessibilityLabel="Explorar Serviços e realizar agendamento"
-          onPress={() => router.push('/(cliente)/explorar')}
+          onPress={() => router.push('/(cliente)/agendar')}
           style={[
             styles.atalhoPrincipal,
             {
@@ -455,7 +480,7 @@ export default function PainelCliente() {
                 hitSlop={tema.hitSlopPadrao}
                 accessibilityRole="button"
                 accessibilityLabel="Agendar um serviço agora"
-                onPress={() => router.push('/(cliente)/explorar')}
+                onPress={() => router.push('/(cliente)/agendar')}
                 style={[
                   styles.btnSecundario,
                   {
@@ -788,7 +813,7 @@ export default function PainelCliente() {
               accessibilityRole="header"
               style={[
                 styles.secaoTitulo,
-                { color: tema.accent, fontSize: tema.fontSize(14),textAlign:'center' },
+                { color: tema.accent, fontSize: tema.fontSize(14) },
               ]}
             >
               Endereço & Contato
@@ -815,7 +840,7 @@ export default function PainelCliente() {
                 <Text
                   style={[
                     styles.enderecoLabel,
-                    { color: tema.textSecondary, fontSize: tema.fontSize(11), textAlign:'center' },
+                    { color: tema.textSecondary, fontSize: tema.fontSize(11), textAlign: 'center' },
                   ]}
                 >
                   Toque para abrir no mapa
@@ -824,7 +849,7 @@ export default function PainelCliente() {
               <Text
                 style={[
                   styles.destaqueTexto,
-                  { color: tema.textPrimary, fontSize: tema.fontSize(13),textAlign:'center' },
+                  { color: tema.textPrimary, fontSize: tema.fontSize(13), textAlign: 'center' },
                 ]}
               >
                 {ENDERECO_ESMALTARIA}

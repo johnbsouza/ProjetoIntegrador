@@ -1,281 +1,211 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from 'expo-router';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
-    arrayUnion,
-    collection,
-    doc,
-    onSnapshot,
-    query,
-    updateDoc,
-    where,
+  arrayUnion,
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  updateDoc,
 } from 'firebase/firestore';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
-    ActivityIndicator,
-    Image,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View,
+  ActivityIndicator,
+  Image,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import BotaoAcessibilidade from '../../components/BotaoAcessibilidade';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
-
-let notifeeLib = null;
-try {
-  const mod = require('@notifee/react-native');
-  notifeeLib = mod?.default || mod;
-} catch {
-  notifeeLib = null;
-}
+import { notificacaoPertenceAoUsuario } from '../../services/pushLirium';
+import { normalizarTexto, parseDataChave } from '../../utils/agendaLirium';
 
 export default function ProfissionalNotificacoesScreen() {
+  const navigation = useNavigation();
   const { tema } = useAcessibilidade();
 
   const bgDark = tema?.bgDark || '#1E201E';
   const cardBg = tema?.cardBg || '#2B2E2B';
   const accent = tema?.accent || '#FF98B9';
 
-  const [uidAtual, setUidAtual] = useState(() => auth.currentUser?.uid || null);
-  const [notificacoes, setNotificacoes] = useState([]);
+  const [usuarioAuth, setUsuarioAuth] = useState(() => auth.currentUser);
+  const [perfilProfissional, setPerfilProfissional] = useState(null);
+  const [todasNotificacoes, setTodasNotificacoes] = useState([]);
   const [carregando, setCarregando] = useState(true);
-  const notificadasLocalmente = useRef(new Set());
 
   useEffect(() => {
-    const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
-      setUidAtual(user?.uid || null);
-      if (!user?.uid) {
-        setNotificacoes([]);
-        setCarregando(false);
-      }
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setUsuarioAuth(user);
     });
-
-    return () => unsubscribeAuth();
+    return () => unsub();
   }, []);
 
   useEffect(() => {
-    if (!uidAtual) {
-      setCarregando(false);
-      return;
-    }
+    if (!usuarioAuth) return;
 
-    setCarregando(true);
+    const unsub = onSnapshot(query(collection(db, 'usuarios')), (snap) => {
+      const emailAuth = normalizarTexto(usuarioAuth.email);
+      const encontrado = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .find(
+          (u) =>
+            u.id === usuarioAuth.uid ||
+            u.uid === usuarioAuth.uid ||
+            u.userId === usuarioAuth.uid ||
+            (emailAuth && normalizarTexto(u.email) === emailAuth)
+        );
+      setPerfilProfissional(encontrado || null);
+    });
 
-    const q = query(
-      collection(db, 'notificacoes'),
-      where('destinatarioGrupo', '==', 'profissionais')
-    );
+    return () => unsub();
+  }, [usuarioAuth]);
 
-    const unsubscribe = onSnapshot(
-      q,
-      async (snapshot) => {
-        const filtradas = snapshot.docs
-          .map((documento) => ({
-            id: documento.id,
-            ...documento.data(),
-          }))
-          .filter(
-            (item) =>
-              item.destinatarioId === 'todos' || item.destinatarioId === uidAtual
-          )
+  useEffect(() => {
+    const unsub = onSnapshot(
+      query(collection(db, 'notificacoes')),
+      (snap) => {
+        const lista = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => {
-            const msA = a.criadoEm?.toMillis ? a.criadoEm.toMillis() : 0;
-            const msB = b.criadoEm?.toMillis ? b.criadoEm.toMillis() : 0;
-            return msB - msA;
+            const segA = a.criadoEm?.seconds || 0;
+            const segB = b.criadoEm?.seconds || 0;
+            if (segB !== segA) return segB - segA;
+            return String(b.data || '').localeCompare(String(a.data || ''));
           });
-
-        setNotificacoes(filtradas);
+        setTodasNotificacoes(lista);
         setCarregando(false);
-
-        for (const aviso of filtradas) {
-          const jaLida =
-            Array.isArray(aviso.lidaPor) && aviso.lidaPor.includes(uidAtual);
-          if (!jaLida && !notificadasLocalmente.current.has(aviso.id)) {
-            notificadasLocalmente.current.add(aviso.id);
-            await dispararNotificacaoLocal(aviso);
-          }
-        }
       },
-      (error) => {
-        console.error('Erro ao ouvir notificações do profissional:', error);
-        setCarregando(false);
-      }
+      () => setCarregando(false)
     );
 
-    return () => unsubscribe();
-  }, [uidAtual]);
+    return () => unsub();
+  }, []);
 
-  async function dispararNotificacaoLocal(aviso) {
-    if (!notifeeLib || typeof notifeeLib.requestPermission !== 'function') {
-      return;
-    }
+  const contextoProfissional = useMemo(() => {
+    if (!usuarioAuth) return null;
+    return {
+      uid: usuarioAuth.uid,
+      docId: perfilProfissional?.id || usuarioAuth.uid,
+      ids: [
+        usuarioAuth.uid,
+        perfilProfissional?.id,
+        perfilProfissional?.uid,
+        perfilProfissional?.userId,
+      ].filter(Boolean),
+      email: usuarioAuth.email || perfilProfissional?.email || null,
+      nivelAcesso: 'profissional',
+    };
+  }, [usuarioAuth, perfilProfissional]);
+
+  const minhasNotificacoes = useMemo(() => {
+    if (!contextoProfissional) return [];
+    return todasNotificacoes.filter((item) =>
+      notificacaoPertenceAoUsuario(item, contextoProfissional)
+    );
+  }, [todasNotificacoes, contextoProfissional]);
+
+  async function marcarComoLida(item) {
+    if (!usuarioAuth?.uid) return;
+    const lidas = Array.isArray(item.lidaPor) ? item.lidaPor : [];
+    if (lidas.includes(usuarioAuth.uid)) return;
 
     try {
-      await notifeeLib.requestPermission();
-      const channelId = await notifeeLib.createChannel({
-        id: 'lirium_equipe',
-        name: 'Avisos da Equipe Lirium',
-        importance: notifeeLib.AndroidImportance?.HIGH ?? 4,
+      await updateDoc(doc(db, 'notificacoes', item.id), {
+        lidaPor: arrayUnion(usuarioAuth.uid),
       });
-
-      const config = {
-        title: aviso.titulo,
-        body: aviso.mensagem,
-        android: {
-          channelId,
-          smallIcon: 'ic_launcher',
-          pressAction: { id: 'default' },
-        },
-      };
-
-      if (aviso.imagemUrl && notifeeLib.AndroidStyle?.BIGPICTURE) {
-        config.android.style = {
-          type: notifeeLib.AndroidStyle.BIGPICTURE,
-          picture: aviso.imagemUrl,
-        };
-      }
-
-      await notifeeLib.displayNotification(config);
-    } catch (error) {
-      console.warn('Não foi possível exibir alerta local:', error);
+    } catch (erro) {
+      console.log('Erro ao marcar notificação como lida:', erro?.message || erro);
     }
   }
 
-  async function marcarComoLida(aviso) {
-    if (!uidAtual) return;
-    const jaLida =
-      Array.isArray(aviso.lidaPor) && aviso.lidaPor.includes(uidAtual);
-    if (jaLida) return;
-
-    try {
-      await updateDoc(doc(db, 'notificacoes', aviso.id), {
-        lidaPor: arrayUnion(uidAtual),
+  function formatarDataExibicao(item) {
+    if (item?.criadoEm?.toDate) {
+      const dt = item.criadoEm.toDate();
+      return dt.toLocaleDateString('pt-BR', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
       });
-    } catch (error) {
-      console.error('Erro ao marcar notificação como lida:', error);
     }
-  }
-
-  async function marcarTodasComoLidas() {
-    if (!uidAtual) return;
-    const naoLidas = notificacoes.filter(
-      (item) => !Array.isArray(item.lidaPor) || !item.lidaPor.includes(uidAtual)
-    );
-
-    await Promise.all(
-      naoLidas.map((item) =>
-        updateDoc(doc(db, 'notificacoes', item.id), {
-          lidaPor: arrayUnion(uidAtual),
-        })
-      )
-    );
-  }
-
-  function formatarData(timestamp) {
-    if (!timestamp?.toDate) return 'Recente';
-    const data = timestamp.toDate();
-    return data.toLocaleDateString('pt-BR', {
+    const dt = parseDataChave(item?.data);
+    if (!dt) return 'Recente';
+    return dt.toLocaleDateString('pt-BR', {
       day: '2-digit',
       month: '2-digit',
-      year: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
+      year: 'numeric',
     });
   }
 
-  const totalNaoLidas = notificacoes.filter(
-    (item) => !Array.isArray(item.lidaPor) || !item.lidaPor.includes(uidAtual)
-  ).length;
-
   return (
-    <SafeAreaView style={[styles.container, { backgroundColor: bgDark }]} edges={['bottom']}>
+    <SafeAreaView style={[styles.container, { backgroundColor: bgDark }]} edges={['top', 'bottom']}>
+      <View style={styles.appBar}>
+        <TouchableOpacity
+          style={styles.menuBtn}
+          onPress={() => navigation.openDrawer()}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="menu" size={24} color="#FFFFFF" />
+        </TouchableOpacity>
+        <Text style={[styles.appBarTitle, { color: accent }]}>Avisos da Equipe</Text>
+        <View style={{ width: 38 }} />
+      </View>
+
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        <View style={styles.headerRow}>
-          <View style={{ flex: 1 }}>
-            <Text style={[styles.pageTitle, { color: accent }]}>Avisos da Administração</Text>
-            <Text style={styles.pageSubtitle}>
-              {totalNaoLidas > 0
-                ? `${totalNaoLidas} aviso(s) não lido(s)`
-                : 'Todos os avisos foram lidos'}
-            </Text>
-          </View>
-
-          {totalNaoLidas > 0 && (
-            <TouchableOpacity
-              style={[styles.markAllBtn, { borderColor: accent }]}
-              onPress={marcarTodasComoLidas}
-            >
-              <Text style={[styles.markAllText, { color: accent }]}>Ler todas</Text>
-            </TouchableOpacity>
-          )}
-        </View>
-
         {carregando ? (
-          <ActivityIndicator size="large" color={accent} style={{ marginTop: 40 }} />
-        ) : notificacoes.length === 0 ? (
-          <View style={[styles.emptyCard, { backgroundColor: cardBg }]}>
-            <Ionicons name="notifications-outline" size={40} color="#8E8E93" />
-            <Text style={styles.emptyTitle}>Nenhum aviso no momento</Text>
-            <Text style={styles.emptySubtitle}>
-              Comunicados da administração aparecerão aqui automaticamente.
-            </Text>
+          <ActivityIndicator size="large" color={accent} style={{ marginTop: 30 }} />
+        ) : minhasNotificacoes.length === 0 ? (
+          <View style={[styles.emptyBox, { backgroundColor: cardBg }]}>
+            <Ionicons name="notifications-off-outline" size={36} color="#8E8E93" />
+            <Text style={styles.emptyText}>Nenhum aviso recebido até o momento.</Text>
           </View>
         ) : (
-          notificacoes.map((item) => {
-            const lida =
-              Array.isArray(item.lidaPor) && item.lidaPor.includes(uidAtual);
+          minhasNotificacoes.map((item) => {
+            const lidas = Array.isArray(item.lidaPor) ? item.lidaPor : [];
+            const jaLida = usuarioAuth?.uid && lidas.includes(usuarioAuth.uid);
 
             return (
               <TouchableOpacity
                 key={item.id}
                 style={[
-                  styles.card,
+                  styles.itemCard,
                   { backgroundColor: cardBg },
-                  !lida && { borderColor: accent, borderWidth: 1.2 },
+                  !jaLida && { borderColor: accent },
                 ]}
                 onPress={() => marcarComoLida(item)}
                 activeOpacity={0.85}
               >
-                <View style={styles.cardTop}>
-                  <View style={styles.statusRow}>
-                    <View
-                      style={[
-                        styles.dot,
-                        { backgroundColor: lida ? '#6E6E6E' : accent },
-                      ]}
-                    />
-                    <Text style={styles.scopeText}>
-                      {item.destinatarioId === 'todos'
-                        ? 'Comunicado Geral'
-                        : 'Mensagem Direta'}
+                <View style={styles.itemTop}>
+                  <View style={styles.badge}>
+                    <Text style={[styles.badgeText, { color: accent }]}>
+                      {item.destinatarioId === 'todos' ? 'EQUIPE GERAL' : 'AVISO DIRETO'}
                     </Text>
                   </View>
-
-                  <Text style={styles.dateText}>{formatarData(item.criadoEm)}</Text>
+                  {!jaLida && <View style={[styles.unreadDot, { backgroundColor: accent }]} />}
                 </View>
 
-                <Text style={styles.cardTitle}>{item.titulo}</Text>
-                <Text style={styles.cardBody}>{item.mensagem}</Text>
+                <Text style={styles.itemTitle}>{item.titulo}</Text>
+                <Text style={styles.itemMsg}>{item.mensagem}</Text>
 
-                {item.imagemUrl ? (
+                {!!item.imagemUrl && (
                   <Image
                     source={{ uri: item.imagemUrl }}
-                    style={styles.cardImage}
+                    style={styles.itemImage}
                     resizeMode="cover"
                   />
-                ) : null}
-
-                {!lida && (
-                  <Text style={[styles.tapHint, { color: accent }]}>
-                    Toque para marcar como lida
-                  </Text>
                 )}
+
+                <Text style={styles.itemDate}>{formatarDataExibicao(item)}</Text>
               </TouchableOpacity>
             );
           })
@@ -291,106 +221,92 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  scrollContent: {
-    padding: 20,
-    paddingBottom: 90,
-  },
-  headerRow: {
+  appBar: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: 20,
-    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.06)',
   },
-  pageTitle: {
-    fontSize: 22,
-    fontWeight: 'bold',
-  },
-  pageSubtitle: {
-    fontSize: 13,
-    color: 'rgba(255,255,255,0.65)',
-    marginTop: 4,
-  },
-  markAllBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+  menuBtn: {
+    width: 38,
+    height: 38,
     borderRadius: 12,
-    borderWidth: 1,
-  },
-  markAllText: {
-    fontSize: 12,
-    fontWeight: 'bold',
-  },
-  emptyCard: {
-    borderRadius: 20,
-    padding: 36,
+    backgroundColor: '#2B2E2B',
     alignItems: 'center',
-    marginTop: 20,
+    justifyContent: 'center',
   },
-  emptyTitle: {
-    color: '#FFFFFF',
-    fontSize: 16,
+  appBarTitle: {
+    fontSize: 18,
     fontWeight: 'bold',
-    marginTop: 12,
   },
-  emptySubtitle: {
-    color: '#8E8E93',
-    fontSize: 13,
-    textAlign: 'center',
-    marginTop: 6,
+  scrollContent: {
+    padding: 18,
+    paddingBottom: 96,
   },
-  card: {
+  emptyBox: {
     borderRadius: 18,
-    padding: 16,
-    marginBottom: 14,
+    padding: 32,
+    alignItems: 'center',
+    gap: 10,
     borderWidth: 1,
     borderColor: 'rgba(255,255,255,0.06)',
   },
-  cardTop: {
+  emptyText: {
+    color: '#9E9E9E',
+    fontSize: 13,
+    textAlign: 'center',
+  },
+  itemCard: {
+    borderRadius: 16,
+    padding: 15,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  itemTop: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    justifyContent: 'space-between',
     marginBottom: 8,
   },
-  statusRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+  badge: {
+    backgroundColor: 'rgba(255, 152, 185, 0.16)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
   },
-  dot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
+  badgeText: {
+    fontSize: 10,
+    fontWeight: 'bold',
   },
-  scopeText: {
-    color: '#B0B0B0',
-    fontSize: 11,
-    fontWeight: '600',
+  unreadDot: {
+    width: 9,
+    height: 9,
+    borderRadius: 5,
   },
-  dateText: {
+  itemTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: 'bold',
+  },
+  itemMsg: {
+    color: '#D1D1D1',
+    fontSize: 13,
+    marginTop: 4,
+    lineHeight: 19,
+  },
+  itemImage: {
+    width: '100%',
+    height: 150,
+    borderRadius: 10,
+    marginTop: 10,
+  },
+  itemDate: {
     color: '#8E8E93',
     fontSize: 11,
-  },
-  cardTitle: {
-    color: '#FFFFFF',
-    fontSize: 16,
-    fontWeight: 'bold',
-    marginBottom: 6,
-  },
-  cardBody: {
-    color: '#D8D8D8',
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  cardImage: {
-    width: '100%',
-    height: 160,
-    borderRadius: 12,
-    marginTop: 12,
-  },
-  tapHint: {
-    fontSize: 11,
-    fontWeight: '600',
-    marginTop: 10,
+    marginTop: 8,
   },
 });

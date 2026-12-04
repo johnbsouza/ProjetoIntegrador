@@ -1,969 +1,1134 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { onAuthStateChanged } from 'firebase/auth';
 import {
   addDoc,
   collection,
   getDocs,
-  onSnapshot,
-  query,
   serverTimestamp,
-  where,
 } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Modal,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import BotaoAcessibilidade from '../../components/BotaoAcessibilidade';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
-import { dispararNotificacaoLocal } from '../../services/NotificacaoService';
+import {
+  diaEstaAberto,
+  extrairPercentualComissao,
+  formatarDataChave,
+  gerarSlotsMeiaHora,
+  observarHorariosOcupadosProfissional,
+  parseNumeroMonetario,
+} from '../../utils/agendaLirium';
 
-const MARCA_DIA_INTEIRO = 'DIA_INTEIRO';
+const DIAS_SEMANA_CURTOS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
-const SERVICOS_CATALOGO = [
-  {
-    id: 'srv-manicure-tradicional',
-    nome: 'Manicure Tradicional',
-    categoria: 'Unhas & Mãos',
-    duracao: 45,
-    preco: 45,
-  },
-  {
-    id: 'srv-pedicure-tradicional',
-    nome: 'Pedicure Tradicional',
-    categoria: 'Unhas & Pés',
-    duracao: 50,
-    preco: 55,
-  },
-  {
-    id: 'srv-esmaltacao-gel',
-    nome: 'Esmaltação em Gel',
-    categoria: 'Unhas & Mãos',
-    duracao: 60,
-    preco: 75,
-  },
-  {
-    id: 'srv-alongamento-fibra',
-    nome: 'Alongamento em Fibra de Vidro',
-    categoria: 'Unhas & Mãos',
-    duracao: 120,
-    preco: 150,
-  },
-  {
-    id: 'srv-spa-pes',
-    nome: 'Spa dos Pés Relaxante',
-    categoria: 'Spa & Bem-Estar',
-    duracao: 60,
-    preco: 90,
-  },
-  {
-    id: 'srv-spa-maos',
-    nome: 'Spa das Mãos & Hidratação',
-    categoria: 'Spa & Bem-Estar',
-    duracao: 40,
-    preco: 60,
-  },
-  {
-    id: 'srv-design-sobrancelhas',
-    nome: 'Design de Sobrancelhas',
-    categoria: 'Sobrancelhas & Facial',
-    duracao: 35,
-    preco: 50,
-  },
-  {
-    id: 'srv-sobrancelha-henna',
-    nome: 'Design com Henna',
-    categoria: 'Sobrancelhas & Facial',
-    duracao: 45,
-    preco: 65,
-  },
-];
+export default function ClienteAgendarScreen() {
+  const { tema } = useAcessibilidade();
 
-const HORARIOS_DISPONIVEIS = [
-  '09:00',
-  '10:00',
-  '11:00',
-  '13:00',
-  '14:00',
-  '15:00',
-  '16:00',
-  '17:00',
-  '18:00',
-];
+  const bgDark = tema?.bgDark || '#1E201E';
+  const cardBg = tema?.cardBg || '#2B2E2B';
+  const accent = tema?.accent || '#FF98B9';
 
-function formatarMoeda(valor) {
-  return `R$ ${(Number(valor) || 0).toFixed(2).replace('.', ',')}`;
-}
-
-function gerarProximosDias(quantidade = 14) {
-  const dias = [];
-  const nomesSemana = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
-  const meses = [
-    'jan',
-    'fev',
-    'mar',
-    'abr',
-    'mai',
-    'jun',
-    'jul',
-    'ago',
-    'set',
-    'out',
-    'nov',
-    'dez',
-  ];
-
-  const base = new Date();
-  for (let i = 0; i < quantidade; i += 1) {
-    const d = new Date(base);
-    d.setDate(base.getDate() + i);
-    const yyyy = String(d.getFullYear());
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    dias.push({
-      iso: `${yyyy}-${mm}-${dd}`,
-      formatada: `${dd}/${mm}/${yyyy}`,
-      diaSemana: nomesSemana[d.getDay()],
-      diaMes: `${dd} ${meses[d.getMonth()]}`,
-    });
-  }
-  return dias;
-}
-
-function adicionarSemanas(dataIso, semanasExtra) {
-  const [ano, mes, dia] = String(dataIso).split('-').map(Number);
-  const d = new Date(ano, (mes || 1) - 1, dia || 1);
-  d.setDate(d.getDate() + semanasExtra * 7);
-  const yyyy = String(d.getFullYear());
-  const mm = String(d.getMonth() + 1).padStart(2, '0');
-  const dd = String(d.getDate()).padStart(2, '0');
-  return {
-    iso: `${yyyy}-${mm}-${dd}`,
-    formatada: `${dd}/${mm}/${yyyy}`,
-  };
-}
-
-export default function AgendarClienteScreen() {
-  const router = useRouter();
-  const params = useLocalSearchParams();
-  const { tema, config } = useAcessibilidade();
-  const usuarioAtual = auth.currentUser;
-
-  const diasDisponiveis = useMemo(() => gerarProximosDias(14), []);
-
-  const [servicosFirestore, setServicosFirestore] = useState([]);
+  const [usuarioAuth, setUsuarioAuth] = useState(() => auth.currentUser);
   const [profissionais, setProfissionais] = useState([]);
+  const [servicos, setServicos] = useState([]);
+  const [carregandoCatalogo, setCarregandoCatalogo] = useState(true);
+
   const [profissionalSelecionado, setProfissionalSelecionado] = useState(null);
-  const [dataSelecionada, setDataSelecionada] = useState(diasDisponiveis[0]?.iso || '');
-  const [horarioSelecionado, setHorarioSelecionado] = useState('10:00');
-  const [horariosOcupados, setHorariosOcupados] = useState([]);
-  const [horariosBloqueados, setHorariosBloqueados] = useState([]);
-  const [diaInteiroBloqueado, setDiaInteiroBloqueado] = useState(false);
-  const [carregandoDados, setCarregandoDados] = useState(true);
+  const [servicosSelecionados, setServicosSelecionados] = useState([]);
+  const [dataSelecionada, setDataSelecionada] = useState(() => {
+    const hoje = new Date();
+    return new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate(), 12, 0, 0);
+  });
+  const [horaSelecionada, setHoraSelecionada] = useState('');
+
+  const [modalProfissionalAberto, setModalProfissionalAberto] = useState(false);
+  const [modalServicoAberto, setModalServicoAberto] = useState(false);
+  const [modalCalendarioAberto, setModalCalendarioAberto] = useState(false);
+  const [mesCalendario, setMesCalendario] = useState(() => {
+    const hoje = new Date();
+    return new Date(hoje.getFullYear(), hoje.getMonth(), 1);
+  });
+
+  const [horariosOcupados, setHorariosOcupados] = useState(() => new Set());
   const [salvando, setSalvando] = useState(false);
 
-  const ehPacote = Boolean(params?.pacoteId || params?.nomePacote);
-  const totalSessoesPacote = useMemo(() => {
-    if (!ehPacote) return 1;
-    const texto = `${params?.nomePacote || ''} ${params?.frequenciaSemanal || ''}`;
-    return /4|seman/i.test(texto) ? 4 : 1;
-  }, [ehPacote, params?.nomePacote, params?.frequenciaSemanal]);
-
   useEffect(() => {
-    let ativo = true;
-
-    async function carregarCatalogos() {
-      try {
-        const [snapServicos, snapUsuarios] = await Promise.all([
-          getDocs(collection(db, 'servicos')),
-          getDocs(collection(db, 'usuarios')),
-        ]);
-
-        if (!ativo) return;
-
-        const listaServicos = [];
-        snapServicos.forEach((docSnap) => {
-          listaServicos.push({ id: docSnap.id, ...docSnap.data() });
-        });
-        setServicosFirestore(listaServicos);
-
-        const listaProf = [];
-        snapUsuarios.forEach((docSnap) => {
-          const dados = docSnap.data();
-          const papel = String(
-            dados.nivelAcesso || dados.role || dados.tipo || dados.perfil || ''
-          ).toLowerCase();
-          if (papel.includes('prof') || papel.includes('manicure') || papel.includes('estet')) {
-            listaProf.push({
-              id: docSnap.id,
-              nome: dados.nome || dados.nomeCompleto || 'Profissional',
-              especialidade: dados.especialidade || 'Atendimento Geral',
-            });
-          }
-        });
-
-        if (listaProf.length > 0) {
-          setProfissionais(listaProf);
-          setProfissionalSelecionado(listaProf[0]);
-        } else {
-          const padrao = [
-            { id: 'prof-1', nome: 'Camila Alves', especialidade: 'Unhas & Spa' },
-            { id: 'prof-2', nome: 'Bruna Lima', especialidade: 'Gel & Alongamento' },
-            { id: 'prof-3', nome: 'Letícia Rocha', especialidade: 'Sobrancelhas & Estética' },
-          ];
-          setProfissionais(padrao);
-          setProfissionalSelecionado(padrao[0]);
-        }
-      } catch (error) {
-        console.error('Erro ao carregar dados para agendamento:', error);
-      } finally {
-        if (ativo) setCarregandoDados(false);
-      }
-    }
-
-    carregarCatalogos();
-    return () => {
-      ativo = false;
-    };
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setUsuarioAuth(user);
+    });
+    return () => unsubAuth();
   }, []);
 
   useEffect(() => {
-    if (!dataSelecionada || !profissionalSelecionado?.id) {
-      setHorariosOcupados([]);
-      setHorariosBloqueados([]);
-      setDiaInteiroBloqueado(false);
+    async function carregarDados() {
+      setCarregandoCatalogo(true);
+      try {
+        const [snapUsuarios, snapServicos] = await Promise.all([
+          getDocs(collection(db, 'usuarios')),
+          getDocs(collection(db, 'servicos')),
+        ]);
+
+        const listaProf = snapUsuarios.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .filter((u) => {
+            const nivel = String(u.nivelAcesso || u.cargo || u.role || '').toLowerCase();
+            return nivel === 'profissional' || nivel === 'funcionario';
+          });
+
+        const listaServ = snapServicos.docs.map((d) => ({
+          id: d.id,
+          ...d.data(),
+        }));
+
+        setProfissionais(listaProf);
+        setServicos(listaServ);
+
+        if (listaProf.length > 0) {
+          setProfissionalSelecionado(listaProf[0]);
+        }
+        if (listaServ.length > 0) {
+          setServicosSelecionados([listaServ[0]]);
+        }
+      } catch (erro) {
+        console.error('Erro ao carregar profissionais e serviços:', erro);
+      } finally {
+        setCarregandoCatalogo(false);
+      }
+    }
+
+    carregarDados();
+  }, []);
+
+  const dataChaveAtual = useMemo(
+    () => formatarDataChave(dataSelecionada),
+    [dataSelecionada]
+  );
+
+  const slotsDoDia = useMemo(
+    () => gerarSlotsMeiaHora(dataSelecionada),
+    [dataSelecionada]
+  );
+
+  useEffect(() => {
+    setHoraSelecionada('');
+
+    if (!profissionalSelecionado || !dataChaveAtual || !diaEstaAberto(dataSelecionada)) {
+      setHorariosOcupados(new Set());
       return;
     }
 
-    const qDia = query(
-      collection(db, 'agendamentos'),
-      where('data', '==', dataSelecionada)
-    );
-
-    const qBloqueios = query(
-      collection(db, 'bloqueios_profissional'),
-      where('idProfissional', '==', profissionalSelecionado.id),
-      where('data', '==', dataSelecionada)
-    );
-
-    const unsubAgendamentos = onSnapshot(
-      qDia,
-      (snap) => {
-        const ocupados = new Set();
-        snap.forEach((docSnap) => {
-          const dados = docSnap.data();
-          const status = String(dados.status || '').toLowerCase();
-          if (status === 'cancelado') return;
-          const mesmoProf =
-            (dados.profissionalId && dados.profissionalId === profissionalSelecionado.id) ||
-            (dados.idProfissional && dados.idProfissional === profissionalSelecionado.id) ||
-            (dados.profissionalNome &&
-              dados.profissionalNome === profissionalSelecionado.nome);
-          if (mesmoProf && dados.horario) {
-            ocupados.add(dados.horario);
-          }
-        });
-        setHorariosOcupados(Array.from(ocupados));
+    const unsub = observarHorariosOcupadosProfissional(
+      profissionalSelecionado,
+      dataChaveAtual,
+      (ocupadosSet) => {
+        setHorariosOcupados(ocupadosSet);
       },
-      (error) => {
-        console.error('Erro ao verificar horários ocupados:', error);
+      (erro) => {
+        console.error('Erro ao observar horários ocupados:', erro);
       }
     );
 
-    const unsubBloqueios = onSnapshot(
-      qBloqueios,
-      (snap) => {
-        const bloqueados = new Set();
-        let bloqueioDia = false;
+    return () => unsub();
+  }, [profissionalSelecionado, dataChaveAtual, dataSelecionada]);
 
-        snap.forEach((docSnap) => {
-          const dados = docSnap.data();
-          if (dados.horario === MARCA_DIA_INTEIRO || dados.diaInteiro === true) {
-            bloqueioDia = true;
-          } else if (dados.horario) {
-            bloqueados.add(dados.horario);
-          }
-        });
-
-        setDiaInteiroBloqueado(bloqueioDia);
-        setHorariosBloqueados(Array.from(bloqueados));
-      },
-      (error) => {
-        console.error('Erro ao verificar bloqueios da profissional:', error);
+  function alternarServico(servicoItem) {
+    setServicosSelecionados((anteriores) => {
+      const jaExiste = anteriores.some((item) => item.id === servicoItem.id);
+      if (jaExiste) {
+        return anteriores.filter((item) => item.id !== servicoItem.id);
       }
-    );
+      return [...anteriores, servicoItem];
+    });
+  }
 
-    return () => {
-      unsubAgendamentos();
-      unsubBloqueios();
-    };
-  }, [dataSelecionada, profissionalSelecionado?.id, profissionalSelecionado?.nome]);
+  const valorTotalServicos = useMemo(() => {
+    return servicosSelecionados.reduce((acc, item) => {
+      const preco =
+        parseNumeroMonetario(item?.preco) ||
+        parseNumeroMonetario(item?.valor) ||
+        parseNumeroMonetario(item?.precoServico);
+      return acc + preco;
+    }, 0);
+  }, [servicosSelecionados]);
 
-  useEffect(() => {
-    if (!horarioSelecionado) return;
-    const indisponivel =
-      diaInteiroBloqueado ||
-      horariosOcupados.includes(horarioSelecionado) ||
-      horariosBloqueados.includes(horarioSelecionado);
+  const nomesServicosCombinados = useMemo(() => {
+    if (servicosSelecionados.length === 0) return '';
+    return servicosSelecionados
+      .map((item) => item.nome || item.titulo || 'Serviço')
+      .join(' + ');
+  }, [servicosSelecionados]);
 
-    if (indisponivel) {
-      const proximoLivre = HORARIOS_DISPONIVEIS.find(
-        (h) => !diaInteiroBloqueado && !horariosOcupados.includes(h) && !horariosBloqueados.includes(h)
+  function alterarDia(deltaDias) {
+    setDataSelecionada((anterior) => {
+      return new Date(
+        anterior.getFullYear(),
+        anterior.getMonth(),
+        anterior.getDate() + deltaDias,
+        12,
+        0,
+        0
       );
-      setHorarioSelecionado(proximoLivre || '');
-    }
-  }, [diaInteiroBloqueado, horariosOcupados, horariosBloqueados, horarioSelecionado]);
+    });
+  }
 
-  const servicosSelecionados = useMemo(() => {
-    if (ehPacote) return [];
-    const idsParam = String(params?.ids || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    const base =
-      servicosFirestore.length > 0
-        ? servicosFirestore.map((item, idx) => ({
-            id: item.id,
-            nome: item.nome || `Serviço ${idx + 1}`,
-            categoria: item.categoria || 'Serviços',
-            duracao: Number(item.duracao) || 45,
-            preco: Number(item.preco) || 0,
-          }))
-        : SERVICOS_CATALOGO;
-
-    if (idsParam.length > 0) {
-      const encontrados = base.filter((s) => idsParam.includes(s.id));
-      if (encontrados.length > 0) return encontrados;
-    }
-
-    return [base[0]];
-  }, [ehPacote, params?.ids, servicosFirestore]);
-
-  const resumoItem = useMemo(() => {
-    if (ehPacote) {
-      const precoTotal = Number(params?.preco) || 0;
-      return {
-        titulo: params?.nomePacote || 'Pacote Promocional',
-        subtitulo:
-          totalSessoesPacote > 1
-            ? `${totalSessoesPacote} sessões • 1 sessão por semana`
-            : 'Pacote promocional',
-        precoTotal,
-        valorPorSessao:
-          totalSessoesPacote > 1
-            ? Number((precoTotal / totalSessoesPacote).toFixed(2))
-            : precoTotal,
-      };
-    }
-
-    const precoTotal = servicosSelecionados.reduce(
-      (acc, item) => acc + (Number(item.preco) || 0),
-      0
+  function abrirSeletorCalendario() {
+    setMesCalendario(
+      new Date(dataSelecionada.getFullYear(), dataSelecionada.getMonth(), 1)
     );
-    const duracaoTotal = servicosSelecionados.reduce(
-      (acc, item) => acc + (Number(item.duracao) || 0),
-      0
-    );
+    setModalCalendarioAberto(true);
+  }
 
-    return {
-      titulo: servicosSelecionados.map((s) => s.nome).join(', '),
-      subtitulo:
-        duracaoTotal > 0
-          ? `${servicosSelecionados.length} ${
-              servicosSelecionados.length === 1 ? 'serviço' : 'serviços'
-            } • ${duracaoTotal} min`
-          : `${servicosSelecionados.length} ${
-              servicosSelecionados.length === 1 ? 'serviço' : 'serviços'
-            }`,
-      precoTotal,
-      valorPorSessao: precoTotal,
-    };
-  }, [ehPacote, params?.nomePacote, params?.preco, totalSessoesPacote, servicosSelecionados]);
+  function mudarMesCalendario(deltaMeses) {
+    setMesCalendario((anterior) => {
+      return new Date(anterior.getFullYear(), anterior.getMonth() + deltaMeses, 1);
+    });
+  }
+
+  const gradeDiasMes = useMemo(() => {
+    const ano = mesCalendario.getFullYear();
+    const mes = mesCalendario.getMonth();
+    const primeiroDiaSemana = new Date(ano, mes, 1).getDay();
+    const totalDiasMes = new Date(ano, mes + 1, 0).getDate();
+
+    const celulas = [];
+    for (let i = 0; i < primeiroDiaSemana; i += 1) {
+      celulas.push(null);
+    }
+    for (let dia = 1; dia <= totalDiasMes; dia += 1) {
+      celulas.push(new Date(ano, mes, dia, 12, 0, 0));
+    }
+    while (celulas.length % 7 !== 0) {
+      celulas.push(null);
+    }
+    return celulas;
+  }, [mesCalendario]);
 
   async function confirmarAgendamento() {
-    if (!usuarioAtual?.uid) {
-      Alert.alert('Sessão expirada', 'Faça login novamente para agendar.');
+    if (!usuarioAuth?.uid) {
+      Alert.alert('Sessão necessária', 'Faça login novamente para concluir o agendamento.');
       return;
     }
     if (!profissionalSelecionado) {
-      Alert.alert('Atenção', 'Selecione um profissional.');
+      Alert.alert('Selecione um profissional', 'Escolha quem fará o atendimento.');
       return;
     }
-    if (!dataSelecionada || !horarioSelecionado) {
-      Alert.alert('Atenção', 'Escolha uma data e um horário disponível.');
+    if (servicos.length > 0 && servicosSelecionados.length === 0) {
+      Alert.alert('Selecione ao menos um serviço', 'Escolha um ou mais serviços para agendar.');
+      return;
+    }
+    if (!diaEstaAberto(dataSelecionada)) {
+      Alert.alert('Dia fechado', 'Atendemos de segunda a sexta-feira, das 08:00 às 20:00.');
+      return;
+    }
+    if (!horaSelecionada) {
+      Alert.alert('Selecione um horário', 'Escolha um horário disponível de 30 em 30 minutos.');
+      return;
+    }
+    if (horariosOcupados.has(horaSelecionada)) {
+      Alert.alert('Horário indisponível', 'Esse horário acabou de ser reservado. Escolha outro.');
       return;
     }
 
     setSalvando(true);
     try {
-      const [snapAgend, snapBloq] = await Promise.all([
-        getDocs(
-          query(
-            collection(db, 'agendamentos'),
-            where('data', '==', dataSelecionada),
-            where('horario', '==', horarioSelecionado)
-          )
-        ),
-        getDocs(
-          query(
-            collection(db, 'bloqueios_profissional'),
-            where('idProfissional', '==', profissionalSelecionado.id),
-            where('data', '==', dataSelecionada)
-          )
-        ),
-      ]);
-
-      const bloqueadoNoServidor = snapBloq.docs.some((d) => {
-        const dados = d.data();
-        return (
-          dados.horario === MARCA_DIA_INTEIRO ||
-          dados.diaInteiro === true ||
-          dados.horario === horarioSelecionado
-        );
-      });
-
-      const ocupadoNoServidor = snapAgend.docs.some((d) => {
-        const dados = d.data();
-        const status = String(dados.status || '').toLowerCase();
-        if (status === 'cancelado') return false;
-        return (
-          dados.profissionalId === profissionalSelecionado.id ||
-          dados.idProfissional === profissionalSelecionado.id ||
-          dados.profissionalNome === profissionalSelecionado.nome
-        );
-      });
-
-      if (bloqueadoNoServidor || ocupadoNoServidor) {
-        Alert.alert(
-          'Horário indisponível',
-          bloqueadoNoServidor
-            ? 'Este dia ou horário foi bloqueado pela profissional. Escolha outra opção.'
-            : 'Este horário já foi reservado. Escolha outro horário disponível.'
-        );
-        return;
-      }
-
       const nomeCliente =
-        usuarioAtual.displayName ||
-        (usuarioAtual.email ? usuarioAtual.email.split('@')[0] : 'Cliente');
+        usuarioAuth.displayName ||
+        usuarioAuth.email?.split('@')[0] ||
+        'Cliente';
 
-      const quantidadeCriacoes = ehPacote ? totalSessoesPacote : 1;
-
-      for (let i = 0; i < quantidadeCriacoes; i += 1) {
-        const dataSessao = adicionarSemanas(dataSelecionada, i);
-        const tituloSessao =
-          ehPacote && quantidadeCriacoes > 1
-            ? `${resumoItem.titulo} (Sessão ${i + 1}/${quantidadeCriacoes} - 1x/semana)`
-            : resumoItem.titulo;
-
-        await addDoc(collection(db, 'agendamentos'), {
-          clienteId: usuarioAtual.uid,
-          idCliente: usuarioAtual.uid,
-          clienteNome: nomeCliente,
-          clienteEmail: usuarioAtual.email || '',
-          profissionalId: profissionalSelecionado.id,
-          idProfissional: profissionalSelecionado.id,
-          profissionalNome: profissionalSelecionado.nome,
-          servicoNome: tituloSessao,
-          nomeServico: tituloSessao,
-          pacoteId: ehPacote ? params?.pacoteId || null : null,
-          sessaoNumero: ehPacote ? i + 1 : 1,
-          totalSessoes: quantidadeCriacoes,
-          data: dataSessao.iso,
-          dataAgendamento: dataSessao.iso,
-          dataFormatada: dataSessao.formatada,
-          horario: horarioSelecionado,
-          preco: resumoItem.valorPorSessao,
-          valorTotal: resumoItem.precoTotal,
-          status: 'confirmado',
-          criadoEm: serverTimestamp(),
-        });
-      }
-
-      const dataBaseFmt = adicionarSemanas(dataSelecionada, 0).formatada;
-      await dispararNotificacaoLocal({
-        titulo: 'Agendamento Confirmado',
-        mensagem: `${resumoItem.titulo} em ${dataBaseFmt} às ${horarioSelecionado} com ${profissionalSelecionado.nome}.`,
+      const listaServicosDetalhada = servicosSelecionados.map((item) => {
+        const valorItem =
+          parseNumeroMonetario(item?.preco) ||
+          parseNumeroMonetario(item?.valor) ||
+          parseNumeroMonetario(item?.precoServico);
+        return {
+          id: item.id,
+          nome: item.nome || item.titulo || 'Serviço',
+          valor: valorItem,
+        };
       });
 
-      Alert.alert(
-        'Agendamento Confirmado',
-        quantidadeCriacoes > 1
-          ? `${quantidadeCriacoes} sessões semanais agendadas a partir de ${dataBaseFmt} às ${horarioSelecionado}.`
-          : `Seu horário foi reservado para ${dataBaseFmt} às ${horarioSelecionado}.`,
-        [
-          {
-            text: 'Ver Meus Agendamentos',
-            onPress: () => router.replace('/(cliente)/agenda'),
-          },
-        ]
+      const uidProfReal =
+        profissionalSelecionado.uid ||
+        profissionalSelecionado.userId ||
+        profissionalSelecionado.id;
+
+      const percentualComissaoProf = extrairPercentualComissao(
+        profissionalSelecionado,
+        50
       );
-    } catch (error) {
-      console.error('Erro ao salvar agendamento:', error);
+      const valorComissaoPrevisto = Number(
+        ((valorTotalServicos * percentualComissaoProf) / 100).toFixed(2)
+      );
+
+      await addDoc(collection(db, 'agendamentos'), {
+        clienteId: usuarioAuth.uid,
+        clienteUid: usuarioAuth.uid,
+        clienteNome: nomeCliente,
+        clienteEmail: usuarioAuth.email || '',
+        profissionalId: uidProfReal,
+        profissionalUid: uidProfReal,
+        profissionalDocId: profissionalSelecionado.id,
+        profissionalNome:
+          profissionalSelecionado.nome ||
+          profissionalSelecionado.email ||
+          'Profissional',
+        profissionalEmail: profissionalSelecionado.email || '',
+        servicoId: servicosSelecionados[0]?.id || null,
+        servicosIds: servicosSelecionados.map((item) => item.id),
+        servicos: listaServicosDetalhada,
+        servicoNome: nomesServicosCombinados || 'Serviço de Esmalteria',
+        valor: valorTotalServicos,
+        comissaoPercentual: percentualComissaoProf,
+        valorComissao: valorComissaoPrevisto,
+        data: dataChaveAtual,
+        hora: horaSelecionada,
+        status: 'confirmado',
+        criadoEm: serverTimestamp(),
+      });
+
+      setHoraSelecionada('');
+      Alert.alert(
+        'Agendamento confirmado',
+        `Seu horário foi reservado para ${dataChaveAtual} às ${horaSelecionada} com ${
+          profissionalSelecionado.nome || 'a profissional'
+        }.`
+      );
+    } catch (erro) {
+      console.error('Erro ao salvar agendamento:', erro);
       Alert.alert('Erro', 'Não foi possível concluir o agendamento.');
     } finally {
       setSalvando(false);
     }
   }
 
+  function formatarPreco(valorBruto) {
+    const num = parseNumeroMonetario(valorBruto);
+    if (!num) return '';
+    return `R$ ${num.toFixed(2).replace('.', ',')}`;
+  }
+
+  const labelData = dataSelecionada.toLocaleDateString('pt-BR', {
+    weekday: 'long',
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const labelMesCalendario = mesCalendario.toLocaleDateString('pt-BR', {
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const hojeChave = formatarDataChave(new Date());
+
   return (
-    <View style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      {carregandoDados ? (
-        <ActivityIndicator
-          size="large"
-          color={tema.accent}
-          accessibilityLabel="Carregando opções de agendamento"
-          style={{ marginTop: 40 }}
-        />
-      ) : (
-        <ScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={[
-            styles.scrollContent,
-            { paddingBottom: 110 + tema.espacoExtra, gap: 18 + tema.espacoExtra },
-          ]}
-        >
-          <View
-            style={[
-              styles.card,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <Text
-              accessibilityRole="header"
-              style={[
-                styles.secaoTitulo,
-                { color: tema.accent, fontSize: tema.fontSize(14) },
-              ]}
-            >
-              Resumo da Seleção
-            </Text>
+    <SafeAreaView style={[styles.container, { backgroundColor: bgDark }]} edges={['bottom']}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        <View style={styles.header}>
+          <Text style={[styles.title, { color: accent }]}>Agendar Horário</Text>
+          <Text style={styles.subtitle}>
+            Seg a Sex • 08:00 às 20:00 • Slots de 30 minutos
+          </Text>
+        </View>
 
-            <Text
-              style={[
-                styles.resumoTitulo,
-                { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-              ]}
+        {carregandoCatalogo ? (
+          <ActivityIndicator size="large" color={accent} style={{ marginTop: 30 }} />
+        ) : (
+          <View style={[styles.card, { backgroundColor: cardBg }]}>
+            <Text style={styles.sectionLabel}>1. Escolha a Profissional</Text>
+            <TouchableOpacity
+              style={styles.selectBox}
+              onPress={() => setModalProfissionalAberto(true)}
+              activeOpacity={0.85}
             >
-              {resumoItem.titulo}
-            </Text>
+              <View style={styles.selectLeft}>
+                <Ionicons name="person-outline" size={18} color={accent} />
+                <Text numberOfLines={1} style={styles.selectValue}>
+                  {profissionalSelecionado
+                    ? profissionalSelecionado.nome ||
+                      profissionalSelecionado.email ||
+                      'Profissional'
+                    : 'Selecione uma profissional'}
+                </Text>
+              </View>
+              <Ionicons name="chevron-down" size={20} color="#BDBDBD" />
+            </TouchableOpacity>
 
-            {!config.modoCalmo && (
-              <Text
-                style={[
-                  styles.resumoSub,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                ]}
-              >
-                {resumoItem.subtitulo}
-              </Text>
+            <Text style={styles.sectionLabel}>2. Escolha os Serviços (1 ou mais)</Text>
+            <TouchableOpacity
+              style={styles.selectBox}
+              onPress={() => setModalServicoAberto(true)}
+              activeOpacity={0.85}
+            >
+              <View style={styles.selectLeft}>
+                <Ionicons name="sparkles-outline" size={18} color={accent} />
+                <View style={{ flex: 1 }}>
+                  <Text numberOfLines={2} style={styles.selectValue}>
+                    {servicosSelecionados.length > 0
+                      ? nomesServicosCombinados
+                      : 'Toque para selecionar um ou mais serviços'}
+                  </Text>
+                  {servicosSelecionados.length > 0 && (
+                    <Text style={[styles.selectSubValue, { color: accent }]}>
+                      {servicosSelecionados.length}{' '}
+                      {servicosSelecionados.length === 1
+                        ? 'serviço selecionado'
+                        : 'serviços selecionados'}
+                      {valorTotalServicos > 0
+                        ? ` • Total: ${formatarPreco(valorTotalServicos)}`
+                        : ''}
+                    </Text>
+                  )}
+                </View>
+              </View>
+              <Ionicons name="chevron-down" size={20} color="#BDBDBD" />
+            </TouchableOpacity>
+
+            {servicosSelecionados.length > 0 && (
+              <View style={styles.selectedTagsRow}>
+                {servicosSelecionados.map((item) => (
+                  <TouchableOpacity
+                    key={item.id}
+                    style={[styles.selectedTag, { borderColor: accent }]}
+                    onPress={() => alternarServico(item)}
+                  >
+                    <Text style={styles.selectedTagText}>
+                      {item.nome || item.titulo || 'Serviço'}
+                    </Text>
+                    <Ionicons name="close-circle" size={15} color={accent} />
+                  </TouchableOpacity>
+                ))}
+              </View>
             )}
 
-            <View style={[styles.linhaTotal, { borderTopColor: tema.borderSubtle }]}>
-              <Text
-                style={[
-                  styles.labelTotal,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(13) },
-                ]}
+            <Text style={styles.sectionLabel}>3. Escolha o Mês e o Dia</Text>
+            <View style={styles.dateBox}>
+              <TouchableOpacity
+                style={styles.arrowBtn}
+                onPress={() => alterarDia(-1)}
               >
-                Valor total
-              </Text>
-              <Text
-                style={[
-                  styles.valorTotal,
-                  { color: tema.accent, fontSize: tema.fontSize(17) },
-                ]}
+                <Ionicons name="chevron-back" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.dateCenter}
+                onPress={abrirSeletorCalendario}
+                activeOpacity={0.8}
               >
-                {formatarMoeda(resumoItem.precoTotal)}
-              </Text>
+                <View style={styles.dateTitleRow}>
+                  <Ionicons name="calendar-outline" size={16} color={accent} />
+                  <Text numberOfLines={1} style={styles.dateText}>
+                    {labelData}
+                  </Text>
+                </View>
+                <Text style={[styles.dateKeyText, { color: accent }]}>
+                  Toque aqui para abrir mês e dia
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.arrowBtn}
+                onPress={() => alterarDia(1)}
+              >
+                <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
             </View>
-          </View>
 
-          <View
-            style={[
-              styles.card,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <Text
-              accessibilityRole="header"
-              style={[
-                styles.secaoTitulo,
-                { color: tema.accent, fontSize: tema.fontSize(14), marginBottom: 10 },
-              ]}
-            >
-              Escolha o Profissional
-            </Text>
+            <Text style={styles.sectionLabel}>4. Horários Disponíveis</Text>
+            {!diaEstaAberto(dataSelecionada) ? (
+              <View style={styles.closedNotice}>
+                <Ionicons name="lock-closed-outline" size={22} color="#FF98B9" />
+                <Text style={styles.closedText}>
+                  Fechado neste dia. Selecione de segunda a sexta (08:00 às 20:00).
+                </Text>
+              </View>
+            ) : (
+              <View style={styles.slotsGrid}>
+                {slotsDoDia.map((slot) => {
+                  const ocupado = horariosOcupados.has(slot);
+                  const selecionado = horaSelecionada === slot && !ocupado;
 
-            <View style={{ gap: 10 + tema.espacoExtra }}>
-              {profissionais.map((prof) => {
-                const selecionada = profissionalSelecionado?.id === prof.id;
-                return (
-                  <TouchableOpacity
-                    key={prof.id}
-                    hitSlop={tema.hitSlopPadrao}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Profissional ${prof.nome}, ${prof.especialidade}`}
-                    accessibilityState={{ selected: selecionada }}
-                    onPress={() => setProfissionalSelecionado(prof)}
-                    style={[
-                      styles.profCard,
-                      {
-                        backgroundColor: selecionada ? tema.accentSoft : tema.bgElevated,
-                        borderColor: selecionada
-                          ? tema.accent
-                          : config.altoContraste
-                            ? tema.accentBorder
-                            : tema.borderSubtle,
-                        minHeight: tema.minTouchHeight,
-                      },
-                    ]}
-                  >
-                    <View style={{ flex: 1 }}>
+                  return (
+                    <TouchableOpacity
+                      key={slot}
+                      disabled={ocupado}
+                      onPress={() => setHoraSelecionada(slot)}
+                      style={[
+                        styles.slotBtn,
+                        ocupado
+                          ? styles.slotOcupado
+                          : selecionado
+                            ? { backgroundColor: accent, borderColor: accent }
+                            : styles.slotDisponivel,
+                      ]}
+                    >
                       <Text
                         style={[
-                          styles.profNome,
-                          { color: tema.textPrimary, fontSize: tema.fontSize(15) },
+                          styles.slotTime,
+                          ocupado
+                            ? styles.slotTimeOcupado
+                            : selecionado
+                              ? styles.slotTimeSelecionado
+                              : styles.slotTimeDisponivel,
                         ]}
                       >
-                        {prof.nome}
+                        {slot}
                       </Text>
-                      {!config.modoCalmo && (
+                      <Text
+                        style={[
+                          styles.slotSub,
+                          ocupado
+                            ? styles.slotSubOcupado
+                            : selecionado
+                              ? styles.slotSubSelecionado
+                              : styles.slotSubDisponivel,
+                        ]}
+                      >
+                        {ocupado ? 'Ocupado' : selecionado ? 'Selecionado' : 'Livre'}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+
+            <TouchableOpacity
+              style={[
+                styles.confirmBtn,
+                { backgroundColor: accent },
+                salvando && { opacity: 0.7 },
+              ]}
+              disabled={salvando}
+              onPress={confirmarAgendamento}
+            >
+              {salvando ? (
+                <ActivityIndicator color="#1E201E" />
+              ) : (
+                <Text style={styles.confirmBtnText}>
+                  Confirmar Agendamento {horaSelecionada ? `(${horaSelecionada})` : ''}
+                </Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        )}
+      </ScrollView>
+
+      <Modal
+        visible={modalProfissionalAberto}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalProfissionalAberto(false)}
+      >
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => setModalProfissionalAberto(false)}
+        >
+          <Pressable
+            style={[styles.modalCard, { backgroundColor: cardBg }]}
+            onPress={() => {}}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: accent }]}>
+                Escolha a Profissional
+              </Text>
+              <TouchableOpacity onPress={() => setModalProfissionalAberto(false)}>
+                <Ionicons name="close" size={22} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={styles.modalList} showsVerticalScrollIndicator={false}>
+              {profissionais.length === 0 ? (
+                <Text style={styles.emptyModalText}>
+                  Nenhuma profissional cadastrada.
+                </Text>
+              ) : (
+                profissionais.map((prof) => {
+                  const ativo = profissionalSelecionado?.id === prof.id;
+                  return (
+                    <TouchableOpacity
+                      key={prof.id}
+                      style={[
+                        styles.optionRow,
+                        ativo && {
+                          borderColor: accent,
+                          backgroundColor: 'rgba(255, 152, 185, 0.14)',
+                        },
+                      ]}
+                      onPress={() => {
+                        setProfissionalSelecionado(prof);
+                        setModalProfissionalAberto(false);
+                      }}
+                    >
+                      <Text
+                        style={[
+                          styles.optionText,
+                          ativo && { color: accent, fontWeight: 'bold' },
+                        ]}
+                      >
+                        {prof.nome || prof.email || 'Profissional'}
+                      </Text>
+                      {ativo && (
+                        <Ionicons name="checkmark-circle" size={20} color={accent} />
+                      )}
+                    </TouchableOpacity>
+                  );
+                })
+              )}
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal
+        visible={modalServicoAberto}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalServicoAberto(false)}
+      >
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => setModalServicoAberto(false)}
+        >
+          <Pressable
+            style={[styles.modalCard, { backgroundColor: cardBg }]}
+            onPress={() => {}}
+          >
+            <View style={styles.modalHeader}>
+              <View>
+                <Text style={[styles.modalTitle, { color: accent }]}>
+                  Escolha os Serviços
+                </Text>
+                <Text style={styles.modalSubtitle}>
+                  Toque para marcar ou desmarcar vários itens
+                </Text>
+              </View>
+              <TouchableOpacity onPress={() => setModalServicoAberto(false)}>
+                <Ionicons name="close" size={22} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            <ScrollView style={styles.modalList} showsVerticalScrollIndicator={false}>
+              {servicos.length === 0 ? (
+                <Text style={styles.emptyModalText}>
+                  Nenhum serviço cadastrado.
+                </Text>
+              ) : (
+                servicos.map((serv) => {
+                  const ativo = servicosSelecionados.some((s) => s.id === serv.id);
+                  const nomeServ = serv.nome || serv.titulo || 'Serviço';
+                  const precoTexto = formatarPreco(serv.preco || serv.valor);
+                  return (
+                    <TouchableOpacity
+                      key={serv.id}
+                      style={[
+                        styles.optionRow,
+                        ativo && {
+                          borderColor: accent,
+                          backgroundColor: 'rgba(255, 152, 185, 0.14)',
+                        },
+                      ]}
+                      onPress={() => alternarServico(serv)}
+                    >
+                      <View style={{ flex: 1 }}>
                         <Text
                           style={[
-                            styles.profEsp,
-                            { color: tema.textSecondary, fontSize: tema.fontSize(12) },
+                            styles.optionText,
+                            ativo && { color: accent, fontWeight: 'bold' },
                           ]}
                         >
-                          {prof.especialidade}
+                          {nomeServ}
                         </Text>
-                      )}
-                    </View>
-                    <Ionicons
-                      name={selecionada ? 'radio-button-on' : 'radio-button-off'}
-                      size={22}
-                      color={selecionada ? tema.accent : tema.textMuted}
-                      accessible={false}
-                    />
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </View>
-
-          <View
-            style={[
-              styles.card,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <Text
-              accessibilityRole="header"
-              style={[
-                styles.secaoTitulo,
-                { color: tema.accent, fontSize: tema.fontSize(14), marginBottom: 10 },
-              ]}
-            >
-              {totalSessoesPacote > 1 ? 'Data da 1ª Sessão' : 'Escolha a Data'}
-            </Text>
-
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={{ gap: 8 + tema.espacoExtra }}
-            >
-              {diasDisponiveis.map((dia) => {
-                const ativa = dataSelecionada === dia.iso;
-                return (
-                  <TouchableOpacity
-                    key={dia.iso}
-                    hitSlop={tema.hitSlopPadrao}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${dia.diaSemana}, ${dia.formatada}`}
-                    accessibilityState={{ selected: ativa }}
-                    onPress={() => setDataSelecionada(dia.iso)}
-                    style={[
-                      styles.diaChip,
-                      {
-                        backgroundColor: ativa ? tema.accent : tema.bgElevated,
-                        borderColor: ativa
-                          ? tema.accent
-                          : config.altoContraste
-                            ? tema.accentBorder
-                            : tema.borderSubtle,
-                        minWidth: 74,
-                        minHeight: tema.minTouchHeight + 12,
-                      },
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.diaSemana,
-                        {
-                          color: ativa ? tema.textOnAccent : tema.textSecondary,
-                          fontSize: tema.fontSize(11),
-                        },
-                      ]}
-                    >
-                      {dia.diaSemana}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.diaMes,
-                        {
-                          color: ativa ? tema.textOnAccent : tema.textPrimary,
-                          fontSize: tema.fontSize(13),
-                        },
-                      ]}
-                    >
-                      {dia.diaMes}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
+                        {precoTexto ? (
+                          <Text style={styles.optionSubText}>{precoTexto}</Text>
+                        ) : null}
+                      </View>
+                      <Ionicons
+                        name={ativo ? 'checkbox' : 'square-outline'}
+                        size={22}
+                        color={ativo ? accent : '#8E8E93'}
+                      />
+                    </TouchableOpacity>
+                  );
+                })
+              )}
             </ScrollView>
-          </View>
 
-          <View
-            style={[
-              styles.card,
-              {
-                backgroundColor: tema.bgSurface,
-                borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-              },
-            ]}
-          >
-            <Text
-              accessibilityRole="header"
-              style={[
-                styles.secaoTitulo,
-                { color: tema.accent, fontSize: tema.fontSize(14), marginBottom: 10 },
-              ]}
-            >
-              Escolha o Horário
-            </Text>
-
-            {diaInteiroBloqueado && (
-              <Text
-                style={[
-                  styles.avisoBloqueio,
-                  { color: tema.danger, fontSize: tema.fontSize(12) },
-                ]}
-              >
-                Esta profissional bloqueou o dia inteiro para atendimento.
+            <View style={styles.modalFooter}>
+              <Text style={styles.modalTotalText}>
+                {servicosSelecionados.length} selecionado(s)
+                {valorTotalServicos > 0 ? ` • ${formatarPreco(valorTotalServicos)}` : ''}
               </Text>
-            )}
+              <TouchableOpacity
+                style={[styles.modalDoneBtn, { backgroundColor: accent }]}
+                onPress={() => setModalServicoAberto(false)}
+              >
+                <Text style={styles.modalDoneText}>Concluir</Text>
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
-            <View style={styles.horariosGrid}>
-              {HORARIOS_DISPONIVEIS.map((hora) => {
-                const ocupado = horariosOcupados.includes(hora);
-                const bloqueado = diaInteiroBloqueado || horariosBloqueados.includes(hora);
-                const indisponivel = ocupado || bloqueado;
-                const ativa = horarioSelecionado === hora && !indisponivel;
+      <Modal
+        visible={modalCalendarioAberto}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalCalendarioAberto(false)}
+      >
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => setModalCalendarioAberto(false)}
+        >
+          <Pressable
+            style={[styles.modalCard, { backgroundColor: cardBg }]}
+            onPress={() => {}}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: accent }]}>
+                Selecionar Mês e Dia
+              </Text>
+              <TouchableOpacity onPress={() => setModalCalendarioAberto(false)}>
+                <Ionicons name="close" size={22} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.calMonthHeader}>
+              <TouchableOpacity
+                style={styles.calMonthArrow}
+                onPress={() => mudarMesCalendario(-1)}
+              >
+                <Ionicons name="chevron-back" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+
+              <Text style={styles.calMonthTitle}>{labelMesCalendario}</Text>
+
+              <TouchableOpacity
+                style={styles.calMonthArrow}
+                onPress={() => mudarMesCalendario(1)}
+              >
+                <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.calWeekRow}>
+              {DIAS_SEMANA_CURTOS.map((diaNome) => (
+                <Text key={diaNome} style={styles.calWeekLabel}>
+                  {diaNome}
+                </Text>
+              ))}
+            </View>
+
+            <View style={styles.calGrid}>
+              {gradeDiasMes.map((dataCell, idx) => {
+                if (!dataCell) {
+                  return <View key={`vazio-${idx}`} style={styles.calDayCell} />;
+                }
+
+                const chaveCell = formatarDataChave(dataCell);
+                const selecionado = chaveCell === dataChaveAtual;
+                const aberto = diaEstaAberto(dataCell);
+                const passado = chaveCell < hojeChave;
+                const desabilitado = !aberto || passado;
 
                 return (
                   <TouchableOpacity
-                    key={hora}
-                    disabled={indisponivel}
-                    hitSlop={tema.hitSlopPadrao}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Horário ${hora}${bloqueado ? ', bloqueado' : ocupado ? ', indisponível' : ''}`}
-                    accessibilityState={{ selected: ativa, disabled: indisponivel }}
-                    onPress={() => setHorarioSelecionado(hora)}
+                    key={chaveCell}
+                    disabled={desabilitado}
+                    onPress={() => {
+                      setDataSelecionada(dataCell);
+                      setModalCalendarioAberto(false);
+                    }}
                     style={[
-                      styles.horaChip,
-                      {
-                        backgroundColor: indisponivel
-                          ? tema.bgPrimary
-                          : ativa
-                            ? tema.accent
-                            : tema.bgElevated,
-                        borderColor: ativa
-                          ? tema.accent
-                          : indisponivel
-                            ? tema.danger
-                            : config.altoContraste
-                              ? tema.accentBorder
-                              : tema.borderSubtle,
-                        opacity: indisponivel ? 0.45 : 1,
-                        minHeight: tema.minTouchHeight,
-                      },
+                      styles.calDayCell,
+                      styles.calDayBtn,
+                      desabilitado && styles.calDayDisabled,
+                      selecionado && { backgroundColor: accent },
                     ]}
                   >
                     <Text
                       style={[
-                        styles.horaTexto,
-                        {
-                          color: ativa
-                            ? tema.textOnAccent
-                            : indisponivel
-                              ? tema.danger
-                              : tema.textPrimary,
-                          fontSize: tema.fontSize(13),
-                        },
+                        styles.calDayText,
+                        desabilitado && styles.calDayTextDisabled,
+                        selecionado && styles.calDayTextSelected,
                       ]}
                     >
-                      {hora}
+                      {dataCell.getDate()}
                     </Text>
                   </TouchableOpacity>
                 );
               })}
             </View>
-          </View>
 
-          <TouchableOpacity
-            disabled={salvando || !horarioSelecionado}
-            hitSlop={tema.hitSlopPadrao}
-            accessibilityRole="button"
-            accessibilityLabel="Confirmar Agendamento"
-            onPress={confirmarAgendamento}
-            style={[
-              styles.btnConfirmar,
-              {
-                backgroundColor: tema.accent,
-                minHeight: tema.minTouchHeight + 4,
-                opacity: salvando || !horarioSelecionado ? 0.7 : 1,
-              },
-            ]}
-          >
-            {salvando ? (
-              <ActivityIndicator color={tema.textOnAccent} />
-            ) : (
-              <>
-                <Ionicons
-                  name="checkmark-circle-outline"
-                  size={20}
-                  color={tema.textOnAccent}
-                  accessible={false}
-                />
-                <Text
-                  style={[
-                    styles.btnConfirmarTexto,
-                    { color: tema.textOnAccent, fontSize: tema.fontSize(15) },
-                  ]}
-                >
-                  Confirmar Agendamento
-                </Text>
-              </>
-            )}
-          </TouchableOpacity>
-        </ScrollView>
-      )}
-    </View>
+            <Text style={styles.calLegend}>
+              Sábados, domingos e datas passadas ficam indisponíveis.
+            </Text>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <BotaoAcessibilidade />
+    </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: {
+    flex: 1,
+  },
   scrollContent: {
-    paddingHorizontal: 16,
-    paddingTop: 16,
+    padding: 18,
+    paddingBottom: 96,
+  },
+  header: {
+    marginBottom: 16,
+  },
+  title: {
+    fontSize: 22,
+    fontWeight: 'bold',
+  },
+  subtitle: {
+    color: 'rgba(255,255,255,0.65)',
+    fontSize: 12,
+    marginTop: 4,
   },
   card: {
-    borderRadius: 14,
+    borderRadius: 20,
     padding: 16,
     borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
   },
-  secaoTitulo: {
-    fontWeight: 'bold',
-  },
-  resumoTitulo: {
-    fontWeight: 'bold',
-    marginTop: 8,
-  },
-  resumoSub: {
-    marginTop: 4,
-    lineHeight: 18,
-  },
-  linhaTotal: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: 12,
-    paddingTop: 12,
-    borderTopWidth: 1,
-  },
-  labelTotal: {
+  sectionLabel: {
+    color: '#D8D8D8',
+    fontSize: 13,
     fontWeight: '600',
+    marginTop: 10,
+    marginBottom: 8,
   },
-  valorTotal: {
-    fontWeight: 'bold',
-  },
-  profCard: {
+  selectBox: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 12,
-    borderRadius: 12,
+    backgroundColor: '#383B38',
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 14,
     borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
+    marginBottom: 4,
+  },
+  selectLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 10,
+    flex: 1,
+    paddingRight: 8,
   },
-  profNome: {
-    fontWeight: 'bold',
+  selectValue: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '600',
   },
-  profEsp: {
-    marginTop: 2,
+  selectSubValue: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 3,
   },
-  diaChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
-    borderWidth: 1,
+  selectedTagsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+    marginBottom: 4,
+  },
+  selectedTag: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 2,
+    gap: 6,
+    backgroundColor: 'rgba(255, 152, 185, 0.14)',
+    borderWidth: 1,
+    borderRadius: 20,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
   },
-  diaSemana: {
+  selectedTagText: {
+    color: '#FFFFFF',
+    fontSize: 12,
     fontWeight: '600',
   },
-  diaMes: {
+  dateBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#1E201E',
+    borderRadius: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.08)',
+  },
+  arrowBtn: {
+    padding: 8,
+  },
+  dateCenter: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  dateTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dateText: {
+    color: '#FFFFFF',
+    fontSize: 13,
     fontWeight: 'bold',
+    textTransform: 'capitalize',
   },
-  avisoBloqueio: {
+  dateKeyText: {
+    fontSize: 11,
     fontWeight: '600',
-    marginBottom: 10,
+    marginTop: 3,
   },
-  horariosGrid: {
+  closedNotice: {
+    backgroundColor: 'rgba(255, 152, 185, 0.1)',
+    borderRadius: 14,
+    padding: 16,
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 12,
+  },
+  closedText: {
+    color: '#F3D1DC',
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  slotsGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
+    marginBottom: 16,
   },
-  horaChip: {
+  slotBtn: {
     width: '31%',
-    borderRadius: 10,
+    borderRadius: 12,
+    paddingVertical: 9,
+    paddingHorizontal: 8,
     borderWidth: 1,
     alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 10,
   },
-  horaTexto: {
+  slotDisponivel: {
+    backgroundColor: '#383B38',
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  slotOcupado: {
+    backgroundColor: 'rgba(255, 107, 107, 0.14)',
+    borderColor: 'rgba(255, 107, 107, 0.45)',
+  },
+  slotTime: {
+    fontSize: 13,
     fontWeight: 'bold',
   },
-  btnConfirmar: {
+  slotTimeDisponivel: {
+    color: '#FFFFFF',
+  },
+  slotTimeOcupado: {
+    color: '#FF8A80',
+  },
+  slotSub: {
+    fontSize: 10,
+    marginTop: 2,
+  },
+  slotSubDisponivel: {
+    color: '#A5D6A7',
+  },
+  slotSubOcupado: {
+    color: '#FFD1CC',
+  },
+  slotTimeSelecionado: {
+    color: '#1E201E',
+  },
+  slotSubSelecionado: {
+    color: '#1E201E',
+    fontWeight: 'bold',
+  },
+  confirmBtn: {
+    height: 50,
     borderRadius: 14,
-    paddingVertical: 14,
-    paddingHorizontal: 16,
-    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    marginTop: 6,
   },
-  btnConfirmarTexto: {
+  confirmBtnText: {
+    color: '#1E201E',
+    fontSize: 15,
     fontWeight: 'bold',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+    maxHeight: '78%',
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
+  },
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: 'bold',
+  },
+  modalSubtitle: {
+    color: '#A8A8A8',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  modalList: {
+    maxHeight: 310,
+  },
+  emptyModalText: {
+    color: '#A0A0A0',
+    fontSize: 13,
+    textAlign: 'center',
+    paddingVertical: 16,
+  },
+  optionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 13,
+    paddingHorizontal: 14,
+    borderRadius: 12,
+    backgroundColor: '#383B38',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
+    marginBottom: 8,
+  },
+  optionText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+  },
+  optionSubText: {
+    color: '#B8B8B8',
+    fontSize: 12,
+    marginTop: 2,
+  },
+  modalFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    paddingTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.08)',
+    gap: 10,
+  },
+  modalTotalText: {
+    color: '#E0E0E0',
+    fontSize: 12,
+    fontWeight: '600',
+    flex: 1,
+  },
+  modalDoneBtn: {
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  modalDoneText: {
+    color: '#1E201E',
+    fontSize: 13,
+    fontWeight: 'bold',
+  },
+  calMonthHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#1E201E',
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginBottom: 12,
+  },
+  calMonthArrow: {
+    padding: 6,
+  },
+  calMonthTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: 'bold',
+    textTransform: 'capitalize',
+  },
+  calWeekRow: {
+    flexDirection: 'row',
+    marginBottom: 6,
+  },
+  calWeekLabel: {
+    width: '14.28%',
+    textAlign: 'center',
+    color: '#A0A0A0',
+    fontSize: 11,
+    fontWeight: 'bold',
+  },
+  calGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  calDayCell: {
+    width: '14.28%',
+    aspectRatio: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 2,
+  },
+  calDayBtn: {
+    borderRadius: 10,
+    backgroundColor: '#383B38',
+  },
+  calDayClosed: {
+    backgroundColor: 'transparent',
+    opacity: 0.32,
+  },
+  calDayText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  calDayTextDisabled: {
+    color: '#7A7A7A',
+  },
+  calDayTextSelected: {
+    color: '#1E201E',
+    fontWeight: 'bold',
+  },
+  calLegend: {
+    color: '#9E9E9E',
+    fontSize: 11,
+    textAlign: 'center',
+    marginTop: 12,
   },
 });

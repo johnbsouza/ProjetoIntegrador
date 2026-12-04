@@ -1,606 +1,644 @@
 import { Ionicons } from '@expo/vector-icons';
-import {
-  collection,
-  doc,
-  getDoc,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
+import { onAuthStateChanged } from 'firebase/auth';
+import { collection, doc, getDocs, updateDoc } from 'firebase/firestore';
 import { useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
-  FlatList,
-  RefreshControl,
+  Modal,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TouchableOpacity,
   View,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import BotaoAcessibilidade from '../../components/BotaoAcessibilidade';
 import { auth, db } from '../../config/firebase';
 import { useAcessibilidade } from '../../context/AcessibilidadeContext';
+import {
+  agendamentoOcupaHorario,
+  concluirAgendamentoComComissao,
+  diaEstaAberto,
+  extrairPercentualComissao,
+  formatarDataChave,
+  formatarMesChave,
+  gerarSlotsMeiaHora,
+  normalizarTexto,
+  observarAgendamentosProfissional,
+  observarHorariosOcupadosProfissional,
+  parseDataChave,
+} from '../../utils/agendaLirium';
 
-const DIAS_SEMANA = [
-  'Domingo',
-  'Segunda-feira',
-  'Terça-feira',
-  'Quarta-feira',
-  'Quinta-feira',
-  'Sexta-feira',
-  'Sábado',
-];
+const DIAS_SEMANA_CURTOS = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
-function obterInfoHoje() {
-  const agora = new Date();
-  const yyyy = String(agora.getFullYear());
-  const mm = String(agora.getMonth() + 1).padStart(2, '0');
-  const dd = String(agora.getDate()).padStart(2, '0');
-  return {
-    iso: `${yyyy}-${mm}-${dd}`,
-    formatada: `${dd}/${mm}/${yyyy}`,
-    diaSemana: DIAS_SEMANA[agora.getDay()],
-  };
-}
+export default function ProfissionalAgendaScreen() {
+  const { tema } = useAcessibilidade();
 
-function formatarMoeda(valor) {
-  return `R$ ${(Number(valor) || 0).toFixed(2).replace('.', ',')}`;
-}
+  const bgDark = tema?.bgDark || '#1E201E';
+  const cardBg = tema?.cardBg || '#2B2E2B';
+  const accent = tema?.accent || '#FF98B9';
 
-function normalizarStatus(status) {
-  const valor = String(status || 'confirmado').toLowerCase();
-  if (valor === 'concluido' || valor === 'concluído') return 'concluido';
-  if (valor === 'cancelado') return 'cancelado';
-  return 'confirmado';
-}
-
-function rotuloStatus(statusNormalizado) {
-  if (statusNormalizado === 'concluido') return 'Concluído';
-  if (statusNormalizado === 'cancelado') return 'Cancelado';
-  return 'Confirmado';
-}
-
-export default function AgendaProfissionalScreen() {
-  const { tema, config } = useAcessibilidade();
-  const usuarioAtual = auth.currentUser;
-
-  const infoHoje = useMemo(() => obterInfoHoje(), []);
-
-  const [nomeProfissional, setNomeProfissional] = useState(
-    usuarioAtual?.displayName || 'Profissional'
-  );
-  const [agendamentosHoje, setAgendamentosHoje] = useState([]);
+  const [usuarioAuth, setUsuarioAuth] = useState(() => auth.currentUser);
+  const [perfilProfissional, setPerfilProfissional] = useState(null);
+  const [modoFiltro, setModoFiltro] = useState('dia');
+  const [dataSelecionada, setDataSelecionada] = useState(() => {
+    const hoje = new Date();
+    return new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate(), 12, 0, 0);
+  });
+  const [agendamentos, setAgendamentos] = useState([]);
+  const [horariosIndisponiveisSet, setHorariosIndisponiveisSet] = useState(() => new Set());
   const [carregando, setCarregando] = useState(true);
-  const [atualizando, setAtualizando] = useState(false);
-  const [processandoId, setProcessandoId] = useState(null);
+  const [atualizandoId, setAtualizandoId] = useState(null);
 
-  function getEstiloStatus(statusNormalizado) {
-    switch (statusNormalizado) {
-      case 'concluido':
-        return {
-          pill: { backgroundColor: tema.infoSoft, borderColor: tema.info },
-          texto: { color: tema.info },
-        };
-      case 'cancelado':
-        return {
-          pill: { backgroundColor: tema.dangerSoft, borderColor: tema.danger },
-          texto: { color: tema.danger },
-        };
-      default:
-        return {
-          pill: { backgroundColor: tema.successSoft, borderColor: tema.success },
-          texto: { color: tema.success },
-        };
-    }
-  }
+  const [modalCalendarioAberto, setModalCalendarioAberto] = useState(false);
+  const [mesCalendario, setMesCalendario] = useState(() => {
+    const hoje = new Date();
+    return new Date(hoje.getFullYear(), hoje.getMonth(), 1);
+  });
+
+  useEffect(() => {
+    const unsubAuth = onAuthStateChanged(auth, (user) => {
+      setUsuarioAuth(user);
+      if (!user) {
+        setPerfilProfissional(null);
+        setAgendamentos([]);
+        setHorariosIndisponiveisSet(new Set());
+        setCarregando(false);
+      }
+    });
+    return () => unsubAuth();
+  }, []);
 
   useEffect(() => {
     let ativo = true;
-    async function buscarNomeProfissional() {
-      if (!usuarioAtual?.uid) return;
+
+    async function resolverPerfil() {
+      if (!usuarioAuth) return;
       try {
-        const snap = await getDoc(doc(db, 'usuarios', usuarioAtual.uid));
-        if (ativo && snap.exists() && snap.data()?.nome) {
-          setNomeProfissional(snap.data().nome);
+        const snap = await getDocs(collection(db, 'usuarios'));
+        if (!ativo || !auth.currentUser) return;
+
+        const emailAuth = normalizarTexto(usuarioAuth.email);
+        const encontrado = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .find(
+            (u) =>
+              u.id === usuarioAuth.uid ||
+              u.uid === usuarioAuth.uid ||
+              (emailAuth && normalizarTexto(u.email) === emailAuth)
+          );
+        setPerfilProfissional(encontrado || null);
+      } catch (erro) {
+        if (ativo && auth.currentUser && erro?.code !== 'permission-denied') {
+          console.error('Erro ao buscar perfil da profissional:', erro);
         }
-      } catch (error) {
-        console.error('Erro ao buscar nome da profissional:', error);
       }
     }
-    buscarNomeProfissional();
+
+    resolverPerfil();
+
     return () => {
       ativo = false;
     };
-  }, [usuarioAtual?.uid]);
+  }, [usuarioAuth]);
+
+  const referenciaProfissional = useMemo(() => {
+    if (!usuarioAuth) return null;
+    const ids = [
+      usuarioAuth.uid,
+      perfilProfissional?.id,
+      perfilProfissional?.uid,
+    ].filter(Boolean);
+
+    return {
+      ids,
+      uid: usuarioAuth.uid,
+      docId: perfilProfissional?.id || usuarioAuth.uid,
+      email: usuarioAuth.email || perfilProfissional?.email || null,
+      nome: perfilProfissional?.nome || usuarioAuth.displayName || null,
+    };
+  }, [usuarioAuth, perfilProfissional]);
 
   useEffect(() => {
-    if (!usuarioAtual?.uid) {
-      setAgendamentosHoje([]);
+    if (!referenciaProfissional) {
       setCarregando(false);
       return;
     }
 
     setCarregando(true);
-    const mapDocs = new Map();
-
-    function publicarResultados() {
-      const lista = Array.from(mapDocs.values()).filter((item) => {
-        const dataDoc = item.data || item.dataAgendamento || '';
-        const profDoc = item.idProfissional || item.profissionalId || '';
-        return dataDoc === infoHoje.iso && profDoc === usuarioAtual.uid;
-      });
-
-      lista.sort((a, b) => (a.horario || '').localeCompare(b.horario || ''));
-      setAgendamentosHoje(lista);
-      setCarregando(false);
-      setAtualizando(false);
-    }
-
-    const qPrincipal = query(
-      collection(db, 'agendamentos'),
-      where('idProfissional', '==', usuarioAtual.uid),
-      where('data', '==', infoHoje.iso)
-    );
-
-    const qLegado = query(
-      collection(db, 'agendamentos'),
-      where('profissionalId', '==', usuarioAtual.uid),
-      where('dataAgendamento', '==', infoHoje.iso)
-    );
-
-    const unsubPrincipal = onSnapshot(
-      qPrincipal,
-      (snapshot) => {
-        snapshot.docChanges().forEach((change) => {
-          if (change.type === 'removed') {
-            mapDocs.delete(change.doc.id);
-          } else {
-            mapDocs.set(change.doc.id, { id: change.doc.id, ...change.doc.data() });
-          }
-        });
-        publicarResultados();
-      },
-      (error) => {
-        console.error('Erro ao carregar agenda (idProfissional/data):', error);
-        Alert.alert('Erro', 'Não foi possível carregar os atendimentos de hoje.');
+    const unsub = observarAgendamentosProfissional(
+      referenciaProfissional,
+      (lista) => {
+        if (!auth.currentUser) return;
+        setAgendamentos(lista);
         setCarregando(false);
-        setAtualizando(false);
+      },
+      (erro) => {
+        if (auth.currentUser && erro?.code !== 'permission-denied') {
+          console.error('Erro ao carregar agenda da profissional:', erro);
+        }
+        setCarregando(false);
       }
     );
 
-    const unsubLegado = onSnapshot(
-      qLegado,
-      (snapshot) => {
-        snapshot.docChanges().forEach((change) => {
-          if (change.type === 'removed') {
-            mapDocs.delete(change.doc.id);
-          } else if (!mapDocs.has(change.doc.id)) {
-            mapDocs.set(change.doc.id, { id: change.doc.id, ...change.doc.data() });
-          }
-        });
-        publicarResultados();
+    return () => unsub();
+  }, [referenciaProfissional]);
+
+  const dataChaveAtual = useMemo(
+    () => formatarDataChave(dataSelecionada),
+    [dataSelecionada]
+  );
+
+  useEffect(() => {
+    if (!referenciaProfissional || !dataChaveAtual) {
+      setHorariosIndisponiveisSet(new Set());
+      return;
+    }
+
+    const unsub = observarHorariosOcupadosProfissional(
+      {
+        id: referenciaProfissional.docId,
+        uid: referenciaProfissional.uid,
+        email: referenciaProfissional.email,
+        nome: referenciaProfissional.nome,
       },
-      () => {}
+      dataChaveAtual,
+      (ocupadosSet) => {
+        if (!auth.currentUser) return;
+        setHorariosIndisponiveisSet(ocupadosSet);
+      }
     );
 
-    return () => {
-      unsubPrincipal();
-      unsubLegado();
-    };
-  }, [usuarioAtual?.uid, infoHoje.iso]);
+    return () => unsub();
+  }, [referenciaProfissional, dataChaveAtual]);
 
-  const resumoDia = useMemo(() => {
-    const confirmados = agendamentosHoje.filter(
-      (a) => normalizarStatus(a.status) === 'confirmado'
-    ).length;
-    const concluidos = agendamentosHoje.filter(
-      (a) => normalizarStatus(a.status) === 'concluido'
-    ).length;
+  const mesChaveAtual = useMemo(
+    () => formatarMesChave(dataSelecionada),
+    [dataSelecionada]
+  );
 
-    return {
-      total: agendamentosHoje.length,
-      confirmados,
-      concluidos,
-    };
-  }, [agendamentosHoje]);
+  const slotsDoDia = useMemo(
+    () => gerarSlotsMeiaHora(dataSelecionada),
+    [dataSelecionada]
+  );
 
-  function handleRefresh() {
-    setAtualizando(true);
-    setTimeout(() => setAtualizando(false), 500);
+  const agendamentosDoDia = useMemo(
+    () => agendamentos.filter((item) => item.dataChave === dataChaveAtual),
+    [agendamentos, dataChaveAtual]
+  );
+
+  const mapaOcupadosDia = useMemo(() => {
+    const mapa = new Map();
+    agendamentosDoDia.forEach((item) => {
+      if (agendamentoOcupaHorario(item) && item.horaFormatada) {
+        mapa.set(item.horaFormatada, item);
+      }
+    });
+    return mapa;
+  }, [agendamentosDoDia]);
+
+  const agendamentosFiltradosLista = useMemo(() => {
+    if (modoFiltro === 'dia') {
+      return agendamentosDoDia;
+    }
+    if (modoFiltro === 'mes') {
+      return agendamentos.filter((item) =>
+        String(item.dataChave || '').startsWith(mesChaveAtual)
+      );
+    }
+    return agendamentos;
+  }, [modoFiltro, agendamentos, agendamentosDoDia, mesChaveAtual]);
+
+  const gradeDiasMes = useMemo(() => {
+    const ano = mesCalendario.getFullYear();
+    const mes = mesCalendario.getMonth();
+    const primeiroDiaSemana = new Date(ano, mes, 1).getDay();
+    const totalDiasMes = new Date(ano, mes + 1, 0).getDate();
+
+    const celulas = [];
+    for (let i = 0; i < primeiroDiaSemana; i += 1) {
+      celulas.push(null);
+    }
+    for (let dia = 1; dia <= totalDiasMes; dia += 1) {
+      celulas.push(new Date(ano, mes, dia, 12, 0, 0));
+    }
+    while (celulas.length % 7 !== 0) {
+      celulas.push(null);
+    }
+    return celulas;
+  }, [mesCalendario]);
+
+  function alterarDia(deltaDias) {
+    setDataSelecionada((anterior) => {
+      return new Date(
+        anterior.getFullYear(),
+        anterior.getMonth(),
+        anterior.getDate() + deltaDias,
+        12,
+        0,
+        0
+      );
+    });
   }
 
-  async function concluirServicoNoFirebase(item) {
-    setProcessandoId(item.id);
+  function alterarMes(deltaMeses) {
+    setDataSelecionada((anterior) => {
+      return new Date(
+        anterior.getFullYear(),
+        anterior.getMonth() + deltaMeses,
+        anterior.getDate(),
+        12,
+        0,
+        0
+      );
+    });
+  }
+
+  function abrirSeletorCalendario() {
+    setMesCalendario(
+      new Date(dataSelecionada.getFullYear(), dataSelecionada.getMonth(), 1)
+    );
+    setModalCalendarioAberto(true);
+  }
+
+  function mudarMesCalendario(deltaMeses) {
+    setMesCalendario(
+      (anterior) => new Date(anterior.getFullYear(), anterior.getMonth() + deltaMeses, 1)
+    );
+  }
+
+  async function alterarStatusAgendamento(item, novoStatus) {
+    setAtualizandoId(item.id);
     try {
-      await updateDoc(doc(db, 'agendamentos', item.id), {
-        status: 'concluido',
-        concluidoEm: serverTimestamp(),
-        atualizadoEm: serverTimestamp(),
-      });
-    } catch (error) {
-      console.error('Erro ao concluir serviço:', error);
-      Alert.alert('Erro', 'Não foi possível atualizar o estado para concluído.');
+      if (novoStatus === 'concluido') {
+        const percentualProf = extrairPercentualComissao(perfilProfissional, 50);
+        await concluirAgendamentoComComissao(item, percentualProf);
+      } else {
+        await updateDoc(doc(db, 'agendamentos', item.id), {
+          status: novoStatus,
+        });
+      }
+    } catch (erro) {
+      console.error('Erro ao atualizar status do agendamento:', erro);
+      Alert.alert('Erro', 'Não foi possível atualizar o status do horário.');
     } finally {
-      setProcessandoId(null);
+      setAtualizandoId(null);
     }
   }
 
-  async function cancelarServicoNoFirebase(item) {
-    setProcessandoId(item.id);
-    try {
-      await updateDoc(doc(db, 'agendamentos', item.id), {
-        status: 'cancelado',
-        canceladoEm: serverTimestamp(),
-        atualizadoEm: serverTimestamp(),
-      });
-    } catch (error) {
-      console.error('Erro ao cancelar serviço:', error);
-      Alert.alert('Erro', 'Não foi possível cancelar o agendamento.');
-    } finally {
-      setProcessandoId(null);
-    }
+  function formatarDataExibicao(dataChave) {
+    const dt = parseDataChave(dataChave);
+    if (!dt) return dataChave || 'Sem data';
+    return dt.toLocaleDateString('pt-BR', {
+      weekday: 'short',
+      day: '2-digit',
+      month: '2-digit',
+    });
   }
 
-  function confirmarConclusao(item) {
-    const nomeCli = item.nomeCliente || item.clienteNome || 'Cliente';
-    Alert.alert(
-      'Concluir Serviço',
-      `Marcar o atendimento de ${nomeCli} às ${item.horario || '--:--'} como concluído?`,
-      [
-        { text: 'Voltar', style: 'cancel' },
-        {
-          text: 'Concluir',
-          onPress: () => concluirServicoNoFirebase(item),
-        },
-      ]
-    );
-  }
+  const labelDataCabecalho = dataSelecionada.toLocaleDateString('pt-BR', {
+    weekday: 'long',
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
 
-  function confirmarCancelamento(item) {
-    const nomeCli = item.nomeCliente || item.clienteNome || 'Cliente';
-    Alert.alert(
-      'Cancelar Atendimento',
-      `Deseja cancelar o atendimento de ${nomeCli} às ${item.horario || '--:--'}?`,
-      [
-        { text: 'Voltar', style: 'cancel' },
-        {
-          text: 'Cancelar',
-          style: 'destructive',
-          onPress: () => cancelarServicoNoFirebase(item),
-        },
-      ]
-    );
-  }
+  const labelMesCabecalho = dataSelecionada.toLocaleDateString('pt-BR', {
+    month: 'long',
+    year: 'numeric',
+  });
 
-  function renderAtendimento({ item }) {
-    const statusNorm = normalizarStatus(item.status);
-    const estiloStatus = getEstiloStatus(statusNorm);
-    const encerrado = statusNorm === 'concluido' || statusNorm === 'cancelado';
-    const estaProcessando = processandoId === item.id;
-    const nomeClienteExibido = item.nomeCliente || item.clienteNome || 'Cliente';
-    const nomeServicoExibido = item.nomeServico || item.servicoNome || 'Serviço agendado';
-    const horarioExibido = item.horario || '--:--';
-    const precoExibido = formatarMoeda(item.preco);
+  const labelMesCalendario = mesCalendario.toLocaleDateString('pt-BR', {
+    month: 'long',
+    year: 'numeric',
+  });
 
-    return (
-      <View
-        style={[
-          styles.card,
-          {
-            backgroundColor: statusNorm === 'cancelado' ? tema.bgElevated : tema.bgSurface,
-            borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-            opacity: statusNorm === 'cancelado' && !config.altoContraste ? 0.78 : 1,
-          },
-        ]}
+  return (
+    <SafeAreaView style={[styles.container, { backgroundColor: bgDark }]} edges={['bottom']}>
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
       >
-        <View style={styles.cardTopo}>
-          <View
-            style={[
-              styles.horarioBadge,
-              {
-                backgroundColor: tema.accentSoft,
-                borderColor: tema.accentBorder,
-              },
-            ]}
-          >
-            <Ionicons name="time-outline" size={16} color={tema.accent} accessible={false} />
-            <Text
-              style={[
-                styles.horarioTexto,
-                { color: tema.accent, fontSize: tema.fontSize(14) },
-              ]}
-            >
-              {horarioExibido}
-            </Text>
-          </View>
-
-          <View style={[styles.statusPill, estiloStatus.pill]}>
-            <Text
-              style={[
-                styles.statusTexto,
-                estiloStatus.texto,
-                { fontSize: tema.fontSize(11) },
-              ]}
-            >
-              {rotuloStatus(statusNorm)}
-            </Text>
-          </View>
+        <View style={styles.topHeader}>
+          <Text style={[styles.title, { color: accent }]}>Minha Agenda</Text>
+          <Text style={styles.subtitle}>
+            Seg a Sex • 08:00 às 20:00 (intervalos de 30 min)
+          </Text>
         </View>
 
-        <Text
-          style={[
-            styles.clienteNome,
-            { color: tema.textPrimary, fontSize: tema.fontSize(16) },
-          ]}
-        >
-          {nomeClienteExibido}
-        </Text>
-        <Text
-          style={[
-            styles.servicoTexto,
-            { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-          ]}
-        >
-          {nomeServicoExibido}
-        </Text>
-
-        <View style={[styles.cardRodape, { borderTopColor: tema.borderSubtle }]}>
-          <Text
-            style={[
-              styles.precoTexto,
-              { color: tema.textPrimary, fontSize: tema.fontSize(15) },
-            ]}
-          >
-            {precoExibido}
-          </Text>
-
-          {!encerrado && (
-            <View style={[styles.acoesRow, { gap: 8 + tema.espacoExtra }]}>
+        <View style={[styles.segmentBar, { backgroundColor: cardBg }]}>
+          {[
+            { key: 'dia', label: 'Dia' },
+            { key: 'mes', label: 'Mês' },
+            { key: 'todos', label: 'Todos' },
+          ].map((aba) => {
+            const ativa = modoFiltro === aba.key;
+            return (
               <TouchableOpacity
-                hitSlop={tema.hitSlopPadrao}
-                accessibilityRole="button"
-                accessibilityLabel={`Concluir atendimento de ${nomeClienteExibido} às ${horarioExibido}`}
-                accessibilityState={{ disabled: estaProcessando, busy: estaProcessando }}
-                style={[
-                  styles.botaoCheck,
-                  {
-                    backgroundColor: tema.accent,
-                    minWidth: tema.minTouchHeight,
-                    minHeight: tema.minTouchHeight,
-                    borderRadius: tema.minTouchHeight / 2,
-                  },
-                ]}
-                onPress={() => confirmarConclusao(item)}
-                disabled={estaProcessando}
+                key={aba.key}
+                style={[styles.segmentBtn, ativa && { backgroundColor: accent }]}
+                onPress={() => setModoFiltro(aba.key)}
+                activeOpacity={0.85}
               >
-                {estaProcessando ? (
-                  <ActivityIndicator size="small" color={tema.textOnAccent} />
-                ) : (
-                  <Ionicons name="checkmark" size={18} color={tema.textOnAccent} accessible={false} />
-                )}
+                <Text style={[styles.segmentText, ativa && styles.segmentTextActive]}>
+                  {aba.label}
+                </Text>
               </TouchableOpacity>
+            );
+          })}
+        </View>
 
-              <TouchableOpacity
-                hitSlop={tema.hitSlopPadrao}
-                accessibilityRole="button"
-                accessibilityLabel={`Cancelar atendimento de ${nomeClienteExibido} às ${horarioExibido}`}
-                accessibilityState={{ disabled: estaProcessando }}
-                style={[
-                  styles.botaoCancelar,
-                  {
-                    backgroundColor: tema.dangerSoft,
-                    borderColor: tema.danger,
-                    minWidth: tema.minTouchHeight,
-                    minHeight: tema.minTouchHeight,
-                    borderRadius: tema.minTouchHeight / 2,
-                  },
-                ]}
-                onPress={() => confirmarCancelamento(item)}
-                disabled={estaProcessando}
-              >
-                <Ionicons name="close" size={18} color={tema.danger} accessible={false} />
-              </TouchableOpacity>
+        {modoFiltro !== 'todos' && (
+          <View style={[styles.dateNavigator, { backgroundColor: cardBg }]}>
+            <TouchableOpacity
+              style={styles.navArrow}
+              onPress={() => (modoFiltro === 'dia' ? alterarDia(-1) : alterarMes(-1))}
+            >
+              <Ionicons name="chevron-back" size={22} color="#FFFFFF" />
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.dateCenter}
+              onPress={abrirSeletorCalendario}
+              activeOpacity={0.8}
+            >
+              <View style={styles.dateTitleRow}>
+                <Ionicons name="calendar-outline" size={16} color={accent} />
+                <Text style={styles.dateMainText} numberOfLines={1}>
+                  {modoFiltro === 'dia' ? labelDataCabecalho : labelMesCabecalho}
+                </Text>
+              </View>
+              <Text style={[styles.todayLink, { color: accent }]}>
+                Toque para abrir mês e dia
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={styles.navArrow}
+              onPress={() => (modoFiltro === 'dia' ? alterarDia(1) : alterarMes(1))}
+            >
+              <Ionicons name="chevron-forward" size={22} color="#FFFFFF" />
+            </TouchableOpacity>
+          </View>
+        )}
+
+        <View style={[styles.slotsCard, { backgroundColor: cardBg }]}>
+          <View style={styles.slotsHeader}>
+            <Text style={styles.sectionTitle}>Grade do Dia ({dataChaveAtual})</Text>
+            <Text style={styles.slotsCount}>
+              {horariosIndisponiveisSet.size} indisponível(is)
+            </Text>
+          </View>
+
+          {!diaEstaAberto(dataSelecionada) ? (
+            <View style={styles.closedBox}>
+              <Ionicons name="lock-closed-outline" size={24} color="#FF98B9" />
+              <Text style={styles.closedTitle}>Fechado neste dia</Text>
+              <Text style={styles.closedSub}>
+                Atendimento de segunda a sexta-feira, das 08:00 às 20:00.
+              </Text>
+            </View>
+          ) : (
+            <View style={styles.slotsGrid}>
+              {slotsDoDia.map((slot) => {
+                const agendamentoNoSlot = mapaOcupadosDia.get(slot);
+                const indisponivel =
+                  Boolean(agendamentoNoSlot) || horariosIndisponiveisSet.has(slot);
+
+                return (
+                  <View
+                    key={slot}
+                    style={[
+                      styles.slotPill,
+                      indisponivel ? styles.slotOcupado : styles.slotLivre,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.slotHora,
+                        indisponivel ? styles.slotHoraOcupado : styles.slotHoraLivre,
+                      ]}
+                    >
+                      {slot}
+                    </Text>
+                    <Text
+                      numberOfLines={1}
+                      style={[
+                        styles.slotStatus,
+                        indisponivel ? styles.slotStatusOcupado : styles.slotStatusLivre,
+                      ]}
+                    >
+                      {agendamentoNoSlot
+                        ? agendamentoNoSlot.clienteNome || 'Indisponível'
+                        : indisponivel
+                          ? 'Bloqueado'
+                          : 'Livre'}
+                    </Text>
+                  </View>
+                );
+              })}
             </View>
           )}
         </View>
-      </View>
-    );
-  }
 
-  return (
-    <View style={[styles.container, { backgroundColor: tema.bgPrimary }]}>
-      <View
-        accessible
-        accessibilityLabel={`Olá, ${nomeProfissional}. Data de hoje: ${infoHoje.diaSemana}, ${infoHoje.formatada}`}
-        style={[
-          styles.dataBanner,
-          {
-            backgroundColor: tema.bgSurface,
-            borderBottomColor: tema.borderSubtle,
-          },
-        ]}
+        <View style={styles.listHeader}>
+          <Text style={styles.sectionTitle}>
+            {modoFiltro === 'dia'
+              ? 'Atendimentos do Dia'
+              : modoFiltro === 'mes'
+                ? 'Atendimentos do Mês'
+                : 'Todos os Agendamentos'}
+          </Text>
+          <Text style={styles.slotsCount}>
+            {agendamentosFiltradosLista.length} registro(s)
+          </Text>
+        </View>
+
+        {carregando ? (
+          <ActivityIndicator size="large" color={accent} style={{ marginTop: 24 }} />
+        ) : agendamentosFiltradosLista.length === 0 ? (
+          <View style={[styles.emptyBox, { backgroundColor: cardBg }]}>
+            <Ionicons name="calendar-clear-outline" size={34} color="#8E8E93" />
+            <Text style={styles.emptyText}>
+              Nenhum agendamento encontrado para este filtro.
+            </Text>
+          </View>
+        ) : (
+          agendamentosFiltradosLista.map((item) => {
+            const statusAtual = String(item.status || 'confirmado').toLowerCase();
+            const cancelado = statusAtual === 'cancelado' || statusAtual === 'cancelada';
+            const concluido = statusAtual === 'concluido' || statusAtual === 'concluído';
+            const ocupando = atualizandoId === item.id;
+
+            return (
+              <View key={item.id} style={[styles.itemCard, { backgroundColor: cardBg }]}>
+                <View style={styles.itemTop}>
+                  <View>
+                    <Text style={[styles.itemTime, { color: accent }]}>
+                      {formatarDataExibicao(item.dataChave)} • {item.horaFormatada || '--:--'}
+                    </Text>
+                    <Text style={styles.itemClient}>
+                      {item.clienteNome || item.nomeCliente || 'Cliente'}
+                    </Text>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      cancelado
+                        ? styles.badgeCancelado
+                        : concluido
+                          ? styles.badgeConcluido
+                          : styles.badgeConfirmado,
+                    ]}
+                  >
+                    <Text style={styles.statusBadgeText}>
+                      {cancelado ? 'CANCELADO' : concluido ? 'CONCLUÍDO' : 'AGENDADO'}
+                    </Text>
+                  </View>
+                </View>
+
+                <Text style={styles.itemService}>
+                  {item.servicoNome || item.servico || 'Serviço de Esmalteria'}
+                </Text>
+
+                {!cancelado && (
+                  <View style={styles.actionsRow}>
+                    {!concluido && (
+                      <TouchableOpacity
+                        style={[styles.actionBtn, styles.btnConcluir]}
+                        disabled={ocupando}
+                        onPress={() => alterarStatusAgendamento(item, 'concluido')}
+                      >
+                        <Text style={styles.btnConcluirText}>Concluir</Text>
+                      </TouchableOpacity>
+                    )}
+
+                    <TouchableOpacity
+                      style={[styles.actionBtn, styles.btnCancelar]}
+                      disabled={ocupando}
+                      onPress={() => alterarStatusAgendamento(item, 'cancelado')}
+                    >
+                      <Text style={styles.btnCancelarText}>Liberar horário</Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+            );
+          })
+        )}
+      </ScrollView>
+
+      <Modal
+        visible={modalCalendarioAberto}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setModalCalendarioAberto(false)}
       >
-        <Ionicons name="calendar-outline" size={18} color={tema.accent} accessible={false} />
-        <Text
-          numberOfLines={1}
-          style={[
-            styles.dataBannerTexto,
-            { color: tema.accent, fontSize: tema.fontSize(13) },
-          ]}
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => setModalCalendarioAberto(false)}
         >
-          {!config.modoCalmo ? `Olá, ${nomeProfissional} • ` : ''}
-          {infoHoje.diaSemana}, {infoHoje.formatada}
-        </Text>
-      </View>
-
-      <View style={[styles.resumoGrid, { gap: 10 + tema.espacoExtra }]}>
-        <View
-          accessible
-          accessibilityLabel={`Total Hoje: ${resumoDia.total}`}
-          style={[
-            styles.resumoBox,
-            {
-              backgroundColor: tema.bgSurface,
-              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.resumoNumero,
-              { color: tema.accent, fontSize: tema.fontSize(18) },
-            ]}
+          <Pressable
+            style={[styles.modalCard, { backgroundColor: cardBg }]}
+            onPress={() => {}}
           >
-            {resumoDia.total}
-          </Text>
-          <Text
-            style={[
-              styles.resumoLabel,
-              { color: tema.textSecondary, fontSize: tema.fontSize(11) },
-            ]}
-          >
-            Total Hoje
-          </Text>
-        </View>
-
-        <View
-          accessible
-          accessibilityLabel={`Confirmados: ${resumoDia.confirmados}`}
-          style={[
-            styles.resumoBox,
-            {
-              backgroundColor: tema.bgSurface,
-              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.resumoNumero,
-              { color: tema.accent, fontSize: tema.fontSize(18) },
-            ]}
-          >
-            {resumoDia.confirmados}
-          </Text>
-          <Text
-            style={[
-              styles.resumoLabel,
-              { color: tema.textSecondary, fontSize: tema.fontSize(11) },
-            ]}
-          >
-            Confirmados
-          </Text>
-        </View>
-
-        <View
-          accessible
-          accessibilityLabel={`Concluídos: ${resumoDia.concluidos}`}
-          style={[
-            styles.resumoBox,
-            {
-              backgroundColor: tema.bgSurface,
-              borderColor: config.altoContraste ? tema.accentBorder : tema.borderSubtle,
-            },
-          ]}
-        >
-          <Text
-            style={[
-              styles.resumoNumero,
-              { color: tema.accent, fontSize: tema.fontSize(18) },
-            ]}
-          >
-            {resumoDia.concluidos}
-          </Text>
-          <Text
-            style={[
-              styles.resumoLabel,
-              { color: tema.textSecondary, fontSize: tema.fontSize(11) },
-            ]}
-          >
-            Concluídos
-          </Text>
-        </View>
-      </View>
-
-      {carregando ? (
-        <View style={styles.centro}>
-          <ActivityIndicator size="large" color={tema.accent} />
-          <Text
-            style={[
-              styles.estadoTexto,
-              { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-            ]}
-          >
-            A carregar atendimentos de hoje...
-          </Text>
-        </View>
-      ) : !usuarioAtual ? (
-        <View style={styles.centro}>
-          <Ionicons name="lock-closed-outline" size={44} color={tema.textMuted} accessible={false} />
-          <Text
-            style={[
-              styles.estadoTitulo,
-              { color: tema.textPrimary, fontSize: tema.fontSize(17) },
-            ]}
-          >
-            Sessão não encontrada
-          </Text>
-          <Text
-            style={[
-              styles.estadoTexto,
-              { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-            ]}
-          >
-            Inicie sessão na conta profissional para visualizar os atendimentos do dia.
-          </Text>
-        </View>
-      ) : (
-        <FlatList
-          data={agendamentosHoje}
-          keyExtractor={(item) => item.id}
-          renderItem={renderAtendimento}
-          contentContainerStyle={[
-            styles.listaContent,
-            {
-              paddingBottom: 96 + tema.espacoExtra,
-              gap: 14 + tema.espacoExtra,
-            },
-          ]}
-          showsVerticalScrollIndicator={false}
-          refreshControl={
-            <RefreshControl
-              refreshing={atualizando}
-              onRefresh={handleRefresh}
-              tintColor={tema.accent}
-              colors={[tema.accent]}
-            />
-          }
-          ListEmptyComponent={
-            <View style={styles.centro}>
-              <Ionicons name="calendar-clear-outline" size={48} color={tema.textMuted} accessible={false} />
-              <Text
-                style={[
-                  styles.estadoTitulo,
-                  { color: tema.textPrimary, fontSize: tema.fontSize(17) },
-                ]}
-              >
-                Nenhum atendimento hoje
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: accent }]}>
+                Selecionar Mês e Dia
               </Text>
-              <Text
-                style={[
-                  styles.estadoTexto,
-                  { color: tema.textSecondary, fontSize: tema.fontSize(14) },
-                ]}
-              >
-                Não possui agendamentos designados para {infoHoje.formatada}.
-              </Text>
+              <TouchableOpacity onPress={() => setModalCalendarioAberto(false)}>
+                <Ionicons name="close" size={22} color="#FFFFFF" />
+              </TouchableOpacity>
             </View>
-          }
-        />
-      )}
-    </View>
+
+            <View style={styles.calMonthHeader}>
+              <TouchableOpacity
+                style={styles.calMonthArrow}
+                onPress={() => mudarMesCalendario(-1)}
+              >
+                <Ionicons name="chevron-back" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+
+              <Text style={styles.calMonthTitle}>{labelMesCalendario}</Text>
+
+              <TouchableOpacity
+                style={styles.calMonthArrow}
+                onPress={() => mudarMesCalendario(1)}
+              >
+                <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.calWeekRow}>
+              {DIAS_SEMANA_CURTOS.map((diaNome) => (
+                <Text key={diaNome} style={styles.calWeekLabel}>
+                  {diaNome}
+                </Text>
+              ))}
+            </View>
+
+            <View style={styles.calGrid}>
+              {gradeDiasMes.map((dataCell, idx) => {
+                if (!dataCell) {
+                  return <View key={`vazio-${idx}`} style={styles.calDayCell} />;
+                }
+
+                const chaveCell = formatarDataChave(dataCell);
+                const selecionado = chaveCell === dataChaveAtual;
+                const aberto = diaEstaAberto(dataCell);
+
+                return (
+                  <TouchableOpacity
+                    key={chaveCell}
+                    onPress={() => {
+                      setDataSelecionada(dataCell);
+                      setModalCalendarioAberto(false);
+                    }}
+                    style={[
+                      styles.calDayCell,
+                      styles.calDayBtn,
+                      !aberto && styles.calDayClosed,
+                      selecionado && { backgroundColor: accent },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.calDayText,
+                        !aberto && styles.calDayTextClosed,
+                        selecionado && styles.calDayTextSelected,
+                      ]}
+                    >
+                      {dataCell.getDate()}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <View style={styles.calFooterRow}>
+              <TouchableOpacity
+                style={[styles.todayBtn, { borderColor: accent }]}
+                onPress={() => {
+                  const hoje = new Date();
+                  setDataSelecionada(
+                    new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate(), 12, 0, 0)
+                  );
+                  setModalCalendarioAberto(false);
+                }}
+              >
+                <Text style={[styles.todayBtnText, { color: accent }]}>Ir para Hoje</Text>
+              </TouchableOpacity>
+              <Text style={styles.calLegend}>Sáb e Dom: Fechado</Text>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <BotaoAcessibilidade />
+    </SafeAreaView>
   );
 }
 
@@ -608,124 +646,345 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  dataBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 16,
-    paddingVertical: 12,
-    borderBottomWidth: 1,
+  scrollContent: {
+    padding: 18,
+    paddingBottom: 96,
   },
-  dataBannerTexto: {
-    fontWeight: 'bold',
-    flex: 1,
+  topHeader: {
+    marginBottom: 14,
   },
-  resumoGrid: {
-    flexDirection: 'row',
-    paddingHorizontal: 16,
-    paddingTop: 14,
-    paddingBottom: 6,
-  },
-  resumoBox: {
-    flex: 1,
-    borderRadius: 12,
-    paddingVertical: 12,
-    paddingHorizontal: 10,
-    alignItems: 'center',
-    borderWidth: 1,
-  },
-  resumoNumero: {
+  title: {
+    fontSize: 22,
     fontWeight: 'bold',
   },
-  resumoLabel: {
-    marginTop: 2,
+  subtitle: {
+    color: 'rgba(255,255,255,0.65)',
+    fontSize: 12,
+    marginTop: 4,
+  },
+  segmentBar: {
+    flexDirection: 'row',
+    borderRadius: 14,
+    padding: 4,
+    marginBottom: 14,
+    gap: 6,
+  },
+  segmentBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 11,
+    alignItems: 'center',
+  },
+  segmentText: {
+    color: '#D1D1D1',
+    fontSize: 13,
     fontWeight: '600',
   },
-  listaContent: {
-    padding: 16,
-    flexGrow: 1,
+  segmentTextActive: {
+    color: '#1E201E',
+    fontWeight: 'bold',
   },
-  card: {
-    borderRadius: 14,
-    padding: 16,
+  dateNavigator: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderRadius: 16,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    marginBottom: 14,
+  },
+  navArrow: {
+    padding: 8,
+  },
+  dateCenter: {
+    flex: 1,
+    alignItems: 'center',
+  },
+  dateTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  dateMainText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: 'bold',
+    textTransform: 'capitalize',
+  },
+  todayLink: {
+    fontSize: 11,
+    fontWeight: '600',
+    marginTop: 3,
+  },
+  slotsCard: {
+    borderRadius: 18,
+    padding: 14,
+    marginBottom: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
+  },
+  slotsHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  sectionTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: 'bold',
+  },
+  slotsCount: {
+    color: '#B0B0B0',
+    fontSize: 12,
+  },
+  slotsGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  slotPill: {
+    width: '31%',
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 8,
     borderWidth: 1,
   },
-  cardTopo: {
+  slotLivre: {
+    backgroundColor: 'rgba(76, 175, 80, 0.1)',
+    borderColor: 'rgba(76, 175, 80, 0.35)',
+  },
+  slotOcupado: {
+    backgroundColor: 'rgba(255, 107, 107, 0.14)',
+    borderColor: 'rgba(255, 107, 107, 0.45)',
+  },
+  slotHora: {
+    fontSize: 13,
+    fontWeight: 'bold',
+  },
+  slotHoraLivre: {
+    color: '#81C784',
+  },
+  slotHoraOcupado: {
+    color: '#FF8A80',
+  },
+  slotStatus: {
+    fontSize: 11,
+    marginTop: 2,
+  },
+  slotStatusLivre: {
+    color: '#C8E6C9',
+  },
+  slotStatusOcupado: {
+    color: '#FFD1CC',
+  },
+  closedBox: {
+    alignItems: 'center',
+    paddingVertical: 18,
+    gap: 6,
+  },
+  closedTitle: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: 'bold',
+  },
+  closedSub: {
+    color: '#B0B0B0',
+    fontSize: 12,
+    textAlign: 'center',
+  },
+  listHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: 10,
   },
-  horarioBadge: {
-    flexDirection: 'row',
+  emptyBox: {
+    borderRadius: 16,
+    padding: 28,
     alignItems: 'center',
-    gap: 6,
-    borderWidth: 1,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-  },
-  horarioTexto: {
-    fontWeight: 'bold',
-  },
-  statusPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  statusTexto: {
-    fontWeight: 'bold',
-  },
-  clienteNome: {
-    fontWeight: 'bold',
-    marginBottom: 4,
-  },
-  servicoTexto: {
-    marginBottom: 14,
-  },
-  cardRodape: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingTop: 10,
-    borderTopWidth: 1,
     gap: 8,
   },
-  precoTexto: {
+  emptyText: {
+    color: '#9E9E9E',
+    fontSize: 13,
+    textAlign: 'center',
+  },
+  itemCard: {
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.06)',
+  },
+  itemTop: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    gap: 8,
+  },
+  itemTime: {
+    fontSize: 12,
+    fontWeight: 'bold',
+    textTransform: 'capitalize',
+  },
+  itemClient: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: 'bold',
+    marginTop: 2,
+  },
+  itemService: {
+    color: '#D1D1D1',
+    fontSize: 13,
+    marginTop: 6,
+  },
+  statusBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+  },
+  badgeConfirmado: {
+    backgroundColor: 'rgba(255, 152, 185, 0.2)',
+  },
+  badgeConcluido: {
+    backgroundColor: 'rgba(76, 175, 80, 0.2)',
+  },
+  badgeCancelado: {
+    backgroundColor: 'rgba(255, 107, 107, 0.2)',
+  },
+  statusBadgeText: {
+    color: '#FFFFFF',
+    fontSize: 10,
     fontWeight: 'bold',
   },
-  acoesRow: {
+  actionsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+  },
+  actionBtn: {
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+  },
+  btnConcluir: {
+    backgroundColor: 'rgba(76, 175, 80, 0.22)',
+  },
+  btnConcluirText: {
+    color: '#A5D6A7',
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  btnCancelar: {
+    backgroundColor: 'rgba(255, 107, 107, 0.18)',
+  },
+  btnCancelarText: {
+    color: '#FF8A80',
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.68)',
+    justifyContent: 'center',
+    padding: 20,
+  },
+  modalCard: {
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.12)',
+  },
+  modalHeader: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 14,
   },
-  botaoCheck: {
-    width: 34,
-    height: 34,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  botaoCancelar: {
-    width: 34,
-    height: 34,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  centro: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 60,
-    paddingHorizontal: 24,
-    gap: 10,
-  },
-  estadoTitulo: {
+  modalTitle: {
+    fontSize: 17,
     fontWeight: 'bold',
-    textAlign: 'center',
   },
-  estadoTexto: {
+  calMonthHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#1E201E',
+    borderRadius: 12,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginBottom: 12,
+  },
+  calMonthArrow: {
+    padding: 6,
+  },
+  calMonthTitle: {
+    color: '#FFFFFF',
+    fontSize: 15,
+    fontWeight: 'bold',
+    textTransform: 'capitalize',
+  },
+  calWeekRow: {
+    flexDirection: 'row',
+    marginBottom: 6,
+  },
+  calWeekLabel: {
+    width: '14.28%',
     textAlign: 'center',
-    lineHeight: 20,
+    color: '#A0A0A0',
+    fontSize: 11,
+    fontWeight: 'bold',
+  },
+  calGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+  },
+  calDayCell: {
+    width: '14.28%',
+    aspectRatio: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginVertical: 2,
+  },
+  calDayBtn: {
+    borderRadius: 10,
+    backgroundColor: '#383B38',
+  },
+  calDayClosed: {
+    backgroundColor: 'transparent',
+    opacity: 0.4,
+  },
+  calDayText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  calDayTextClosed: {
+    color: '#8E8E93',
+  },
+  calDayTextSelected: {
+    color: '#1E201E',
+    fontWeight: 'bold',
+  },
+  calFooterRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: 14,
+  },
+  todayBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  todayBtnText: {
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  calLegend: {
+    color: '#9E9E9E',
+    fontSize: 11,
   },
 });
